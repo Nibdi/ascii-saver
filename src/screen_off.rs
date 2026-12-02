@@ -64,6 +64,9 @@ pub fn take_over(file: &Path, orig: &Path, ms: u64) -> io::Result<Outcome> {
         }
         std::fs::write(orig, text.trim())?;
     }
+    if from_ms == ms {
+        return Ok(Outcome::Unchanged(format!("COSMIC screen-off is already {}.", minutes(ms))));
+    }
     write_ms(file, ms)?;
     Ok(Outcome::Changed { from_ms, to_ms: ms })
 }
@@ -185,6 +188,13 @@ mod tests {
         take_over(&f, &o, 2_100_000).unwrap();
         assert!(sync(&f, &o, 2_400_000).unwrap());
         assert_eq!(fs::read_to_string(&f).unwrap(), "Some(2400000)");
+    }
+
+    #[test]
+    fn same_value_is_unchanged() {
+        let (_d, f, o) = setup("Some(2100000)");
+        let out = take_over(&f, &o, 2_100_000).unwrap();
+        assert_eq!(describe(&out), "COSMIC screen-off is already 35 min.");
     }
 
     #[test]

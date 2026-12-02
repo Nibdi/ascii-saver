@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Install ASCII Saver for the current user (no sudo).
+set -euo pipefail
+cd "$(dirname "$0")"
+
+BIN="$HOME/.local/bin/ascii-saver"
+APPS="$HOME/.local/share/applications"
+AUTOSTART="$HOME/.config/autostart"
+CACHE="$HOME/.cache/ascii-saver"
+
+# Stop a running copy, found by the pid file it wrote, if it is ours.
+stop() {
+    local pidfile="$CACHE/$1.pid" pid
+    [ -f "$pidfile" ] || return 0
+    pid=$(cat "$pidfile")
+    if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q ascii-saver; then
+        kill "$pid" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            [ -e "/proc/$pid" ] || break
+            sleep 0.2
+        done
+    fi
+    rm -f "$pidfile"
+}
+
+if ! command -v cargo >/dev/null && [ -f "$HOME/.cargo/env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.cargo/env"
+fi
+echo "Building..."
+cargo build --release --quiet
+
+stop daemon
+stop saver
+mkdir -p "$(dirname "$BIN")" "$APPS" "$AUTOSTART" "$CACHE"
+rm -f "$BIN"
+cp target/release/ascii-saver "$BIN"
+sed "s|@BIN@|$BIN|" packaging/ascii-saver-settings.desktop > "$APPS/ascii-saver-settings.desktop"
+sed "s|@BIN@|$BIN|" packaging/ascii-saver-daemon.desktop > "$AUTOSTART/ascii-saver-daemon.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
+
+"$BIN" --install-screen-off
+
+setsid -f "$BIN" --daemon > "$CACHE/daemon.log" 2>&1 < /dev/null
+echo "Installed $BIN"
+echo "The screensaver watcher is running and starts at login. Settings: ASCII Saver Settings in the app menu."

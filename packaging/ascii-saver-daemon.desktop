@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ASCII Saver
+Comment=Starts the ASCII screensaver when the computer is idle
+Exec=@BIN@ --daemon
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

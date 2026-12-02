@@ -2,7 +2,7 @@
 Type=Application
 Name=ASCII Saver Settings
 Comment=Tune the ASCII screensaver with a live preview
-Exec=$HOME/Projects/ascii-saver/target/release/ascii-saver --settings
+Exec=@BIN@ --settings
 Icon=preferences-desktop-screensaver
 Terminal=false
 Categories=Settings;
