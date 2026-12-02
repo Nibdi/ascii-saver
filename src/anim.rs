@@ -1,0 +1,460 @@
+//! Animation director: particles assemble an item, show it, scatter, and the
+//! lingering ones become start positions for the next item.
+
+use crate::cache::VideoGrids;
+use crate::grid::Grid;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Instance {
+    /// Cell top-left in pixels.
+    pub pos: [f32; 2],
+    pub color: [f32; 4],
+    /// ASCII code.
+    pub glyph: u32,
+    pub _pad: [u32; 3],
+}
+
+pub enum Content {
+    Still(Grid),
+    Video(VideoGrids),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Assemble,
+    Show,
+    Scatter,
+    Idle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timings {
+    pub assemble: f32,
+    pub scatter: f32,
+    pub hold: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Particle {
+    pos: [f32; 2],
+    start: [f32; 2],
+    target: [f32; 2],
+    vel: [f32; 2],
+    glyph: u8,
+    color: [f32; 3],
+    alpha: f32,
+    delay: f32,
+    linger: bool,
+    /// Seconds left of a shimmer dip.
+    flicker: f32,
+}
+
+/// Seconds a video cell takes to fade in or out.
+const CELL_FADE: f32 = 0.1;
+/// Share of scattered particles that linger into the next assemble.
+const LINGER_SHARE: f64 = 0.15;
+const LINGER_ALPHA: f32 = 0.3;
+
+fn ease_out_cubic(u: f32) -> f32 {
+    1.0 - (1.0 - u).powi(3)
+}
+
+fn rgb_f(c: [u8; 3]) -> [f32; 3] {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]
+}
+
+pub struct Director {
+    cell_w: f32,
+    cell_h: f32,
+    cols: u32,
+    timings: Timings,
+    rng: StdRng,
+    phase: Phase,
+    /// Time in the current phase.
+    t: f32,
+    content: Option<Content>,
+    particles: Vec<Particle>,
+    leftovers: Vec<Particle>,
+    /// Per-cell alpha while a video plays.
+    cell_alpha: Vec<f32>,
+    /// Last occupied content of each cell, so fading-out cells keep their look.
+    cell_last: Vec<Option<crate::grid::Cell>>,
+    size: [f32; 2],
+}
+
+impl Director {
+    pub fn new(cell_w: f32, cell_h: f32, cols: u32, rows: u32, timings: Timings, seed: u64) -> Director {
+        Director {
+            cell_w,
+            cell_h,
+            cols,
+            timings,
+            rng: StdRng::seed_from_u64(seed),
+            phase: Phase::Idle,
+            t: 0.0,
+            content: None,
+            particles: Vec::new(),
+            leftovers: Vec::new(),
+            cell_alpha: Vec::new(),
+            cell_last: Vec::new(),
+            size: [cols as f32 * cell_w, rows as f32 * cell_h],
+        }
+    }
+
+    fn cell_pos(&self, idx: usize) -> [f32; 2] {
+        let c = idx as u32 % self.cols;
+        let r = idx as u32 / self.cols;
+        [c as f32 * self.cell_w, r as f32 * self.cell_h]
+    }
+
+    fn first_frame(c: &Content) -> Option<&Grid> {
+        match c {
+            Content::Still(g) => Some(g),
+            Content::Video(v) => v.frames.first(),
+        }
+    }
+
+    /// Start assembling `c`. Content whose first frame is empty is ignored.
+    pub fn set_next(&mut self, c: Content) {
+        let Some(first) = Self::first_frame(&c) else { return };
+        if first.is_empty() {
+            return;
+        }
+        let mut recycled = std::mem::take(&mut self.leftovers).into_iter();
+        let mut particles = Vec::new();
+        for (idx, cell) in first.cells.iter().enumerate() {
+            let Some(cell) = cell else { continue };
+            let start = match recycled.next() {
+                Some(p) => p.pos,
+                None => [
+                    self.rng.random_range(0.0..self.size[0].max(1.0)),
+                    self.rng.random_range(0.0..self.size[1].max(1.0)),
+                ],
+            };
+            particles.push(Particle {
+                pos: start,
+                start,
+                target: self.cell_pos(idx),
+                vel: [0.0, 0.0],
+                glyph: cell.glyph,
+                color: rgb_f(cell.rgb),
+                alpha: 0.0,
+                delay: self.rng.random_range(0.0..=0.4 * self.timings.assemble),
+                linger: false,
+                flicker: 0.0,
+            });
+        }
+        self.cell_alpha = first.cells.iter().map(|c| if c.is_some() { 1.0 } else { 0.0 }).collect();
+        self.cell_last = first.cells.clone();
+        self.particles = particles;
+        self.content = Some(c);
+        self.phase = Phase::Assemble;
+        self.t = 0.0;
+    }
+
+    pub fn wants_next(&self) -> bool {
+        self.phase == Phase::Idle
+    }
+
+    pub fn skip(&mut self) {
+        if matches!(self.phase, Phase::Assemble | Phase::Show) {
+            self.begin_scatter();
+        }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn video_len(&self) -> Option<f32> {
+        match &self.content {
+            Some(Content::Video(v)) => Some(v.frames.len() as f32 / v.fps.max(1) as f32),
+            _ => None,
+        }
+    }
+
+    fn video_frame(&self) -> Option<&Grid> {
+        match &self.content {
+            Some(Content::Video(v)) => {
+                let i = ((self.t * v.fps as f32) as usize).min(v.frames.len().saturating_sub(1));
+                v.frames.get(i)
+            }
+            _ => None,
+        }
+    }
+
+    fn begin_scatter(&mut self) {
+        // A video's particles are rebuilt from the frame currently shown.
+        if let Some(frame) = self.video_frame().cloned() {
+            self.particles = frame
+                .cells
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, c)| c.map(|c| (idx, c)))
+                .map(|(idx, c)| {
+                    let pos = self.cell_pos(idx);
+                    Particle {
+                        pos,
+                        start: pos,
+                        target: pos,
+                        vel: [0.0, 0.0],
+                        glyph: c.glyph,
+                        color: rgb_f(c.rgb),
+                        alpha: self.cell_alpha.get(idx).copied().unwrap_or(1.0),
+                        delay: 0.0,
+                        linger: false,
+                        flicker: 0.0,
+                    }
+                })
+                .collect();
+        }
+        for p in &mut self.particles {
+            p.vel = [self.rng.random_range(-60.0..=60.0), -self.rng.random_range(20.0..=80.0)];
+            p.linger = self.rng.random_bool(LINGER_SHARE);
+            p.flicker = 0.0;
+        }
+        self.phase = Phase::Scatter;
+        self.t = 0.0;
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        self.t += dt;
+        for p in &mut self.leftovers {
+            p.pos[0] += p.vel[0] * dt;
+            p.pos[1] += p.vel[1] * dt;
+        }
+        match self.phase {
+            Phase::Idle => {}
+            Phase::Assemble => {
+                let total = self.timings.assemble;
+                if self.t >= total {
+                    for p in &mut self.particles {
+                        p.pos = p.target;
+                        p.alpha = 1.0;
+                    }
+                    self.phase = Phase::Show;
+                    self.t = 0.0;
+                    return;
+                }
+                for p in &mut self.particles {
+                    let u = ((self.t - p.delay) / (total - p.delay).max(1e-3)).clamp(0.0, 1.0);
+                    let e = ease_out_cubic(u);
+                    p.pos = [
+                        p.start[0] + (p.target[0] - p.start[0]) * e,
+                        p.start[1] + (p.target[1] - p.start[1]) * e,
+                    ];
+                    p.alpha = u;
+                }
+            }
+            Phase::Show => {
+                if let Some(len) = self.video_len() {
+                    if self.t >= len {
+                        self.begin_scatter();
+                        return;
+                    }
+                    let step = (dt / CELL_FADE).min(1.0);
+                    let cells: Vec<Option<crate::grid::Cell>> =
+                        self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
+                    for ((a, last), cell) in self.cell_alpha.iter_mut().zip(self.cell_last.iter_mut()).zip(cells) {
+                        let goal = if cell.is_some() { 1.0 } else { 0.0 };
+                        *a += (goal - *a).clamp(-step, step);
+                        if cell.is_some() {
+                            *last = cell;
+                        }
+                    }
+                } else {
+                    if self.t >= self.timings.hold {
+                        self.begin_scatter();
+                        return;
+                    }
+                    for p in &mut self.particles {
+                        p.flicker = (p.flicker - dt).max(0.0);
+                        if self.rng.random_bool(0.002) {
+                            p.flicker = 0.15;
+                        }
+                    }
+                }
+            }
+            Phase::Scatter => {
+                let total = self.timings.scatter;
+                for p in &mut self.particles {
+                    p.pos[0] += p.vel[0] * dt;
+                    p.pos[1] += p.vel[1] * dt;
+                    let fade = (1.0 - self.t / total).max(0.0);
+                    p.alpha = if p.linger { fade.max(LINGER_ALPHA).min(p.alpha) } else { fade.min(p.alpha) };
+                }
+                if self.t >= total {
+                    let mut kept: Vec<Particle> = std::mem::take(&mut self.particles)
+                        .into_iter()
+                        .filter(|p| p.linger)
+                        .map(|mut p| {
+                            p.alpha = LINGER_ALPHA;
+                            p.vel = [p.vel[0] * 0.2, p.vel[1] * 0.2];
+                            p
+                        })
+                        .collect();
+                    self.leftovers.append(&mut kept);
+                    self.content = None;
+                    self.phase = Phase::Idle;
+                    self.t = 0.0;
+                }
+            }
+        }
+    }
+
+    /// Append this frame's glyph instances to `out`.
+    pub fn instances(&self, out: &mut Vec<Instance>) {
+        let inst = |pos: [f32; 2], c: [f32; 3], a: f32, glyph: u8| Instance {
+            pos,
+            color: [c[0], c[1], c[2], a],
+            glyph: glyph as u32,
+            _pad: [0; 3],
+        };
+        for p in &self.leftovers {
+            out.push(inst(p.pos, p.color, p.alpha, p.glyph));
+        }
+        match self.phase {
+            Phase::Idle => {}
+            Phase::Show if self.video_len().is_some() => {
+                for (idx, (a, last)) in self.cell_alpha.iter().zip(&self.cell_last).enumerate() {
+                    if let (true, Some(c)) = (*a > 0.001, last) {
+                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a, c.glyph));
+                    }
+                }
+            }
+            Phase::Show => {
+                let breathe = 0.95 + 0.05 * (self.t * 0.8).cos();
+                for p in &self.particles {
+                    let a = if p.flicker > 0.0 { 0.5 } else { breathe };
+                    out.push(inst(p.pos, p.color, a, p.glyph));
+                }
+            }
+            Phase::Assemble | Phase::Scatter => {
+                for p in &self.particles {
+                    if p.alpha > 0.001 {
+                        out.push(inst(p.pos, p.color, p.alpha, p.glyph));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::Cell;
+
+    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0 };
+    const CW: f32 = 12.0;
+    const CH: f32 = 20.0;
+
+    fn grid_with(cells: &[(u32, u32)]) -> Grid {
+        let mut g = Grid { cols: 10, rows: 5, cells: vec![None; 50] };
+        for &(c, r) in cells {
+            g.cells[(r * 10 + c) as usize] = Some(Cell { glyph: b'@', rgb: [255, 128, 0] });
+        }
+        g
+    }
+
+    fn director() -> Director {
+        Director::new(CW, CH, 10, 5, T, 42)
+    }
+
+    fn collect(d: &Director) -> Vec<Instance> {
+        let mut v = Vec::new();
+        d.instances(&mut v);
+        v
+    }
+
+    fn positions(cells: &[(u32, u32)]) -> Vec<[f32; 2]> {
+        let mut v: Vec<[f32; 2]> = cells.iter().map(|&(c, r)| [c as f32 * CW, r as f32 * CH]).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v
+    }
+
+    const SEVEN: [(u32, u32); 7] = [(1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (6, 3), (7, 4)];
+
+    #[test]
+    fn assemble_reaches_targets() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        assert_eq!(d.phase(), Phase::Assemble);
+        d.update(T.assemble + 0.01);
+        assert_eq!(d.phase(), Phase::Show);
+        let inst = collect(&d);
+        let mut got: Vec<[f32; 2]> = inst.iter().map(|i| i.pos).collect();
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let want = positions(&SEVEN);
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g[0] - w[0]).abs() < 0.5 && (g[1] - w[1]).abs() < 0.5, "{g:?} vs {w:?}");
+        }
+        assert!(inst.iter().all(|i| i.color[3] > 0.95));
+    }
+
+    #[test]
+    fn still_holds_then_scatters() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(T.assemble + 0.01);
+        d.update(T.hold + 0.01);
+        assert_eq!(d.phase(), Phase::Scatter);
+    }
+
+    #[test]
+    fn scatter_fades_and_requests_next() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(T.assemble + 0.01);
+        d.update(T.hold + 0.01);
+        assert!(!d.wants_next());
+        d.update(T.scatter + 0.01);
+        assert!(d.wants_next());
+        assert!(collect(&d).iter().all(|i| i.color[3] <= 0.31));
+    }
+
+    #[test]
+    fn video_plays_frames_by_time() {
+        let a = grid_with(&[(1, 1), (2, 2)]);
+        let b = grid_with(&[(5, 3), (6, 4), (7, 4)]);
+        let v = VideoGrids { fps: 10, frames: vec![a.clone(), a, b.clone(), b], too_big: false };
+        let mut d = director();
+        d.set_next(Content::Video(v));
+        d.update(T.assemble + 0.01);
+        assert_eq!(d.phase(), Phase::Show);
+        d.update(0.35);
+        assert_eq!(d.phase(), Phase::Show);
+        let mut got: Vec<[f32; 2]> = collect(&d).iter().filter(|i| i.color[3] > 0.01).map(|i| i.pos).collect();
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(got, positions(&[(5, 3), (6, 4), (7, 4)]));
+    }
+
+    #[test]
+    fn empty_content_is_skipped() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&[])));
+        assert!(d.wants_next());
+        assert!(collect(&d).is_empty());
+    }
+
+    #[test]
+    fn skip_jumps_to_scatter() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(T.assemble + 0.01);
+        d.skip();
+        assert_eq!(d.phase(), Phase::Scatter);
+    }
+
+    #[test]
+    fn instance_count_matches_cells() {
+        let mut d = director();
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(T.assemble + 0.01);
+        assert_eq!(collect(&d).len(), 7);
+    }
+}

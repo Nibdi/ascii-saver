@@ -1,3 +1,4 @@
+mod anim;
 mod cache;
 mod config;
 mod grid;
