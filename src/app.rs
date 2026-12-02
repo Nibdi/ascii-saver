@@ -1,6 +1,6 @@
 //! Phase 1 host: a winit window driving the director and renderer.
 
-use crate::anim::{Content, Director, Instance, Timings};
+use crate::anim::{Content, Director, Instance};
 use crate::cache;
 use crate::config::{self, Config};
 use crate::debounce::Debounce;
@@ -131,14 +131,7 @@ impl App {
     fn build_stage(&mut self, w: u32, h: u32) {
         let params = GridParams::from_config(&self.cfg, w, h);
         eprintln!("window {w}x{h}: grid {}x{}", params.cols, params.rows);
-        let timings = Timings {
-            assemble: self.cfg.assemble_secs,
-            scatter: self.cfg.scatter_secs,
-            hold: self.cfg.hold_secs,
-            fade: self.cfg.fade(),
-            glyph_hold: self.cfg.glyph_hold_secs,
-            glyph_jitter: self.cfg.glyph_hold_jitter,
-        };
+        let timings = self.cfg.timings();
         let director = Director::new(
             self.cfg.cell_width as f32,
             self.cfg.cell_height as f32,

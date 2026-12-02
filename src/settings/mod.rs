@@ -1,4 +1,8 @@
 //! Settings window: live preview of the example clip and every setting explained.
 
+mod host;
 pub mod model;
 pub mod preparer;
+mod ui;
+
+pub use host::run;

@@ -11,6 +11,10 @@ mod settings;
 mod video;
 
 fn main() {
+    if std::env::args().any(|a| a == "--settings") {
+        settings::run(config::default_config_path());
+        return;
+    }
     let cfg = config::load_or_create(&config::default_config_path());
     app::run(cfg);
 }

@@ -40,6 +40,18 @@ pub struct Config {
 }
 
 impl Config {
+    /// Animation timings for the director.
+    pub fn timings(&self) -> crate::anim::Timings {
+        crate::anim::Timings {
+            assemble: self.assemble_secs,
+            scatter: self.scatter_secs,
+            hold: self.hold_secs,
+            fade: self.fade(),
+            glyph_hold: self.glyph_hold_secs,
+            glyph_jitter: self.glyph_hold_jitter,
+        }
+    }
+
     /// Fade length when the fade transition is used; None for swarm.
     pub fn fade(&self) -> Option<f32> {
         if self.transition.eq_ignore_ascii_case("swarm") {

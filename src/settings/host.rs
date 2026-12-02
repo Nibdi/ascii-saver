@@ -1,0 +1,485 @@
+//! Settings window host: winit window, wgpu device, egui, and the live preview.
+
+use super::model::{classify, Change};
+use super::preparer::Preparer;
+use super::ui;
+use crate::anim::{Content, Director, Instance};
+use crate::cache::VideoGrids;
+use crate::config::{self, Config};
+use crate::grid::GridParams;
+use crate::render::atlas::Atlas;
+use crate::render::Renderer;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+const FONT: &[u8] = include_bytes!("../../assets/DejaVuSansMono.ttf");
+/// The preview is laid out exactly like the OLED.
+const PREVIEW_W: u32 = 3440;
+const PREVIEW_H: u32 = 1440;
+const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Wait this long after the last edit before restarting or re-preparing.
+const SETTLE: Duration = Duration::from_millis(150);
+const CREDIT: &str = "Example clip: Ross Harrison, Pexels";
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    egui_state: egui_winit::State,
+    egui_rend: egui_wgpu::Renderer,
+    preview_view: wgpu::TextureView,
+    preview_id: egui::TextureId,
+}
+
+/// The preview's drawing state for the currently prepared example.
+struct Preview {
+    renderer: Renderer,
+    director: Director,
+    params: GridParams,
+    clip: VideoGrids,
+}
+
+struct Host {
+    path: PathBuf,
+    edited: Config,
+    saved: Config,
+    prev: Config,
+    load_error: Option<String>,
+    egui_ctx: egui::Context,
+    gfx: Option<Gfx>,
+    preview: Option<Preview>,
+    preparer: Option<Preparer>,
+    latest_gen: u64,
+    prep_error: Option<String>,
+    pending: Option<(Instant, Change)>,
+    fullscreen: bool,
+    start: Instant,
+    last_frame: Instant,
+    next_frame: Instant,
+    instances: Vec<Instance>,
+}
+
+pub fn run(path: PathBuf) {
+    let (cfg, load_error) = match config::load_raw(&path) {
+        Ok(c) => (c, None),
+        Err(e) => (Config::default(), Some(e)),
+    };
+    let preparer = match crate::example::ensure_example(&config::cache_dir()) {
+        Ok(clip) => Some(Preparer::spawn(clip)),
+        Err(e) => {
+            eprintln!("could not write the example clip: {e}");
+            None
+        }
+    };
+    let now = Instant::now();
+    let mut host = Host {
+        path,
+        edited: cfg.clone(),
+        saved: cfg.clone(),
+        prev: cfg,
+        load_error,
+        egui_ctx: egui::Context::default(),
+        gfx: None,
+        preview: None,
+        prep_error: if preparer.is_none() { Some("example clip unavailable".into()) } else { None },
+        preparer,
+        latest_gen: 0,
+        pending: None,
+        fullscreen: false,
+        start: now,
+        last_frame: now,
+        next_frame: now,
+        instances: Vec::new(),
+    };
+    host.request_prepare();
+    let event_loop = EventLoop::new().expect("event loop");
+    if let Err(e) = event_loop.run_app(&mut host) {
+        eprintln!("event loop error: {e}");
+    }
+}
+
+fn unsaved(a: &Config, b: &Config) -> bool {
+    toml::to_string(a).ok() != toml::to_string(b).ok()
+}
+
+impl Host {
+    fn effective(&self) -> Config {
+        config::normalized(&self.edited)
+    }
+
+    fn request_prepare(&mut self) {
+        let cfg = self.effective();
+        if let Some(p) = &self.preparer {
+            self.latest_gen = p.request(GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H), cfg.video_fps);
+        }
+    }
+
+    fn new_director(cfg: &Config, params: &GridParams, clip: &VideoGrids) -> Director {
+        let mut d = Director::new(
+            cfg.cell_width as f32,
+            cfg.cell_height as f32,
+            params.cols,
+            params.rows,
+            cfg.timings(),
+            rand::random(),
+        );
+        d.set_next(Content::Video(clip.clone()));
+        d
+    }
+
+    /// Take a finished conversion and rebuild the preview around it.
+    fn accept_prepared(&mut self) {
+        let Some(result) = self.preparer.as_ref().and_then(|p| p.poll()) else { return };
+        let (generation, result) = result;
+        // Stale results only help while nothing is shown yet.
+        if generation != self.latest_gen && self.preview.is_some() {
+            return;
+        }
+        match result {
+            Err(e) => self.prep_error = Some(e),
+            Ok(clip) => {
+                self.prep_error = None;
+                let Some(gfx) = &self.gfx else { return };
+                let cfg = self.effective();
+                let params = GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H);
+                let atlas = Atlas::build(FONT, cfg.cell_width, cfg.cell_height);
+                let renderer = Renderer::new(
+                    &gfx.device,
+                    &gfx.queue,
+                    PREVIEW_FORMAT,
+                    PREVIEW_W,
+                    PREVIEW_H,
+                    &atlas,
+                    cfg.bloom_strength,
+                );
+                let director = Self::new_director(&cfg, &params, &clip);
+                self.preview = Some(Preview { renderer, director, params, clip });
+            }
+        }
+    }
+
+    /// React to edits: glow at once; restarts and re-prepares once edits settle.
+    fn apply_changes(&mut self, now: Instant) {
+        let change = classify(&self.prev, &self.edited);
+        if change != Change::None {
+            self.prev = self.edited.clone();
+            if change == Change::Instant {
+                let cfg = self.effective();
+                if let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) {
+                    p.renderer.set_bloom_strength(&gfx.device, cfg.bloom_strength);
+                }
+            } else {
+                let strongest = self.pending.map(|(_, c)| c.max(change)).unwrap_or(change);
+                self.pending = Some((now, strongest));
+            }
+        }
+        if let Some((t, change)) = self.pending {
+            if now - t >= SETTLE {
+                self.pending = None;
+                let cfg = self.effective();
+                match change {
+                    Change::Reprepare => self.request_prepare(),
+                    _ => {
+                        if let Some(p) = self.preview.as_mut() {
+                            p.director = Self::new_director(&cfg, &p.params, &p.clip);
+                        }
+                    }
+                }
+                if let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) {
+                    p.renderer.set_bloom_strength(&gfx.device, cfg.bloom_strength);
+                }
+            }
+        }
+    }
+
+    fn draw_preview(&mut self, now: Instant, dt: f32) {
+        let cfg = self.effective();
+        let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) else { return };
+        if p.director.wants_next() {
+            p.director.set_next(Content::Video(p.clip.clone()));
+        }
+        p.director.update(dt);
+        self.instances.clear();
+        p.director.instances(&mut self.instances);
+        let t = (now - self.start).as_secs_f32();
+        let used_w = (p.params.cols * cfg.cell_width) as f32;
+        let used_h = (p.params.rows * cfg.cell_height) as f32;
+        let offset = [
+            (PREVIEW_W as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
+            (PREVIEW_H as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
+        ];
+        p.renderer.render(&gfx.device, &gfx.queue, &gfx.preview_view, &self.instances, offset);
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui) {
+        let Some(gfx) = &self.gfx else { return };
+        let image = egui::load::SizedTexture::new(gfx.preview_id, [PREVIEW_W as f32, PREVIEW_H as f32]);
+        let aspect = PREVIEW_H as f32 / PREVIEW_W as f32;
+
+        if self.fullscreen {
+            let mut leave = false;
+            egui::CentralPanel::no_frame().show(root, |ui| {
+                let avail = ui.available_size();
+                let w = avail.x.min(avail.y / aspect);
+                ui.centered_and_justified(|ui| {
+                    let r = ui.add(egui::Image::from_texture(image).fit_to_exact_size([w, w * aspect].into()).sense(egui::Sense::click()));
+                    leave = r.clicked();
+                });
+            });
+            if leave {
+                self.set_fullscreen(false);
+            }
+            return;
+        }
+
+        let dirty = unsaved(&self.edited, &self.saved);
+        let mut action = None;
+        egui::Panel::bottom("footer").show(root, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let save_label = if self.load_error.is_some() { "Overwrite broken config" } else { "Save" };
+                if ui.button(save_label).clicked() {
+                    action = Some("save");
+                }
+                if ui.button("Revert").clicked() {
+                    action = Some("revert");
+                }
+                if ui.button("Reset to defaults").clicked() {
+                    action = Some("reset");
+                }
+                if dirty {
+                    ui.colored_label(egui::Color32::from_rgb(230, 180, 60), "unsaved changes");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(CREDIT).small().weak());
+                });
+            });
+            ui.add_space(4.0);
+        });
+        let preparing = self.preparer.is_some() && (self.pending.is_some() || self.preview.is_none() && self.prep_error.is_none());
+        let mut go_full = false;
+        egui::Panel::right("preview").exact_size(640.0).resizable(false).show(root, |ui| {
+            ui.add_space(8.0);
+            ui.heading("Preview");
+            let w = ui.available_width();
+            ui.add(egui::Image::from_texture(image).fit_to_exact_size([w, w * aspect].into()));
+            ui.horizontal(|ui| {
+                if ui.button("Preview fullscreen").clicked() {
+                    go_full = true;
+                }
+                if preparing {
+                    ui.label("updating...");
+                }
+            });
+            if let Some(e) = &self.prep_error {
+                ui.colored_label(egui::Color32::from_rgb(230, 90, 90), format!("Preview unavailable: {e}"));
+            }
+            ui.label(egui::RichText::new("Press Esc or click to leave fullscreen.").small().weak());
+        });
+        egui::CentralPanel::default_margins().show(root, |ui| {
+            if let Some(e) = &self.load_error {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 90, 90),
+                    format!("Your config file could not be read, so defaults are shown. Saving will overwrite it.\n{e}"),
+                );
+                ui.add_space(8.0);
+            }
+            egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited));
+        });
+
+        match action {
+            Some("save") => match config::save(&self.path, &self.edited) {
+                Ok(()) => {
+                    self.saved = self.edited.clone();
+                    self.load_error = None;
+                }
+                Err(e) => self.load_error = Some(format!("could not save: {e}")),
+            },
+            Some("revert") => {
+                if let Ok(c) = config::load_raw(&self.path) {
+                    self.edited = c.clone();
+                    self.saved = c;
+                }
+            }
+            Some("reset") => self.edited = Config::default(),
+            _ => {}
+        }
+        if go_full {
+            self.set_fullscreen(true);
+        }
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        self.fullscreen = on;
+        if let Some(gfx) = &self.gfx {
+            gfx.window.set_fullscreen(if on { Some(Fullscreen::Borderless(None)) } else { None });
+        }
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        self.accept_prepared();
+        self.apply_changes(now);
+        self.draw_preview(now, dt);
+
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        let raw = gfx.egui_state.take_egui_input(&gfx.window);
+        let ctx = self.egui_ctx.clone();
+        let out = ctx.run_ui(raw, |ui| self.ui(ui));
+        let Some(gfx) = self.gfx.as_mut() else { return };
+        gfx.egui_state.handle_platform_output(&gfx.window, out.platform_output);
+        let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+        for (id, deltas) in &out.textures_delta.set {
+            for delta in deltas {
+                gfx.egui_rend.update_texture(&gfx.device, &gfx.queue, *id, delta);
+            }
+        }
+        let frame = match gfx.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            _ => {
+                gfx.surface.configure(&gfx.device, &gfx.config);
+                return;
+            }
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let sd = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [gfx.config.width, gfx.config.height],
+            pixels_per_point: out.pixels_per_point,
+        };
+        let mut enc = gfx.device.create_command_encoder(&Default::default());
+        let extra = gfx.egui_rend.update_buffers(&gfx.device, &gfx.queue, &mut enc, &jobs, &sd);
+        {
+            let mut rp = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            gfx.egui_rend.render(&mut rp, &jobs, &sd);
+        }
+        gfx.queue.submit(extra.into_iter().chain([enc.finish()]));
+        gfx.window.pre_present_notify();
+        gfx.queue.present(frame);
+        for id in &out.textures_delta.free {
+            gfx.egui_rend.free_texture(id);
+        }
+    }
+
+    fn init_gfx(&mut self, el: &ActiveEventLoop) -> Gfx {
+        let attrs = Window::default_attributes()
+            .with_title("ASCII Saver Settings")
+            .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0));
+        let window = Arc::new(el.create_window(attrs).expect("create window"));
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(window.clone()).expect("create surface");
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("no GPU adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("request device");
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .expect("surface not supported by adapter");
+        let caps = surface.get_capabilities(&adapter);
+        if let Some(f) = caps.formats.iter().find(|f| f.is_srgb()) {
+            config.format = *f;
+        }
+        config.present_mode = wgpu::PresentMode::Fifo;
+        surface.configure(&device, &config);
+
+        let egui_state = egui_winit::State::new(
+            self.egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(device.limits().max_texture_dimension_2d as usize),
+        );
+        let mut egui_rend = egui_wgpu::Renderer::new(&device, config.format, egui_wgpu::RendererOptions::default());
+        let preview_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("preview"),
+                size: wgpu::Extent3d { width: PREVIEW_W, height: PREVIEW_H, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: PREVIEW_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let preview_id = egui_rend.register_native_texture(&device, &preview_view, wgpu::FilterMode::Linear);
+        Gfx { window, surface, device, queue, config, egui_state, egui_rend, preview_view, preview_id }
+    }
+}
+
+impl ApplicationHandler for Host {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_none() {
+            let gfx = self.init_gfx(el);
+            self.gfx = Some(gfx);
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(gfx) = self.gfx.as_mut() {
+            let _ = gfx.egui_state.on_window_event(&gfx.window, &event);
+        }
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    if size.width > 0 && size.height > 0 {
+                        gfx.config.width = size.width;
+                        gfx.config.height = size.height;
+                        gfx.surface.configure(&gfx.device, &gfx.config);
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { logical_key: Key::Named(NamedKey::Escape), state: ElementState::Pressed, .. },
+                ..
+            } if self.fullscreen => self.set_fullscreen(false),
+            WindowEvent::RedrawRequested => self.frame(),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        let period = Duration::from_secs_f64(1.0 / self.effective().fps_cap.max(1) as f64);
+        if now >= self.next_frame {
+            if let Some(gfx) = &self.gfx {
+                gfx.window.request_redraw();
+            }
+            self.next_frame += period;
+            if self.next_frame < now {
+                self.next_frame = now + period;
+            }
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
