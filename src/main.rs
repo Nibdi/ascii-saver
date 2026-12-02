@@ -41,6 +41,9 @@ fn main() {
         }
         return;
     }
+    if std::env::args().any(|a| a == "--daemon") {
+        std::process::exit(daemon::run());
+    }
     if std::env::args().any(|a| a == "--saver") {
         let cfg = config::load_or_create(&config::default_config_path());
         let from_daemon = std::env::args().any(|a| a == "--from-daemon");

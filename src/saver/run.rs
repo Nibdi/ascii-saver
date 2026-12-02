@@ -351,11 +351,10 @@ impl Saver {
     }
 
     fn remove_output(&mut self, output: &wl_output::WlOutput) {
-        let before = self.screens.len();
-        self.screens.retain(|s| &s.output != output);
-        if self.screens.len() != before {
-            eprintln!("saver: monitor removed");
+        for s in self.screens.iter().filter(|s| &s.output == output) {
+            eprintln!("saver: monitor removed: {}", s.id);
         }
+        self.screens.retain(|s| &s.output != output);
     }
 }
 
