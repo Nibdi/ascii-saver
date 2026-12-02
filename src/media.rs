@@ -42,10 +42,60 @@ pub fn scan(folder: &Path) -> Vec<MediaItem> {
     items
 }
 
+/// Decode a picture, applying its EXIF orientation (phone photos).
+pub fn load_image(path: &Path) -> Result<image::RgbImage, String> {
+    use image::ImageDecoder;
+    let decoder = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .into_decoder()
+        .map_err(|e| e.to_string())?;
+    let mut decoder = decoder;
+    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(orientation);
+    Ok(img.to_rgb8())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A 20x10 JPEG with an EXIF APP1 segment saying "rotate 90 CW" (orientation 6).
+    fn rotated_jpeg(path: &Path) {
+        let img = image::RgbImage::from_pixel(20, 10, image::Rgb([200, 50, 50]));
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&img).unwrap();
+        let tiff: Vec<u8> = [
+            b"MM\0*".as_slice(), &[0, 0, 0, 8], // header, IFD at 8
+            &[0, 1],                            // 1 entry
+            &[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0], // Orientation SHORT 1 = 6
+            &[0, 0, 0, 0],                      // no next IFD
+        ].concat();
+        let payload = [b"Exif\0\0".as_slice(), &tiff].concat();
+        let len = (payload.len() + 2) as u16;
+        let app1 = [&[0xFF, 0xE1], &len.to_be_bytes()[..], &payload].concat();
+        let out = [&jpg[..2], &app1[..], &jpg[2..]].concat();
+        fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn exif_orientation_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("phone.jpg");
+        rotated_jpeg(&p);
+        let img = load_image(&p).unwrap();
+        assert_eq!((img.width(), img.height()), (10, 20));
+    }
+
+    #[test]
+    fn load_image_bad_file_errs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("bad.png");
+        fs::write(&p, "nope").unwrap();
+        assert!(load_image(&p).is_err());
+    }
 
     #[test]
     fn kind_by_extension_case_insensitive() {

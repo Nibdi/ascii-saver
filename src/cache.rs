@@ -16,7 +16,7 @@ pub struct VideoGrids {
     pub too_big: bool,
 }
 
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 pub fn cache_key(path: &Path, size: u64, mtime_secs: i64, p_hash: u64) -> String {
     let mut h = DefaultHasher::new();

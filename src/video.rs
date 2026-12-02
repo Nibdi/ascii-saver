@@ -86,6 +86,11 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
         let msg = err.lines().last().unwrap_or("no frames decoded").to_string();
         return Err(format!("ffmpeg failed ({status}): {msg}"));
     }
+    // Start on the first visible frame, so fade-ins from black still play.
+    let Some(first) = frames.iter().position(|g| !g.is_empty()) else {
+        return Err("nothing above the brightness threshold in any frame".to_string());
+    };
+    frames.drain(..first);
     Ok(VideoGrids { fps, frames, too_big: too_big.unwrap_or(false) })
 }
 
@@ -165,6 +170,17 @@ impl Converter {
         }
     }
 
+    /// Forget a converted video (its cache entry is gone) and convert it again.
+    pub fn invalidate(&self, path: &Path) {
+        {
+            let mut st = self.shared.0.lock().unwrap();
+            st.ready.remove(path);
+            st.failed.remove(path);
+            st.requested.remove(path);
+        }
+        self.request(path.to_path_buf());
+    }
+
     pub fn is_ready(&self, path: &Path) -> bool {
         self.shared.0.lock().unwrap().ready.contains(path)
     }
@@ -218,6 +234,11 @@ mod tests {
                 d.join("small.mp4").display()
             ));
             run(&format!("-f lavfi -i color=white:s=320x180:d=1 -r 30 {}", d.join("full.mp4").display()));
+            run(&format!(
+                "-f lavfi -i color=black:s=320x180:d=2 -vf drawbox=x=140:y=70:w=40:h=40:color=white:t=fill:enable=gte(t\\,1) -r 30 {}",
+                d.join("fadein.mp4").display()
+            ));
+            run(&format!("-f lavfi -i color=black:s=320x180:d=1 -r 30 {}", d.join("black.mp4").display()));
             std::fs::write(d.join("fake.mp4"), "hello").unwrap();
             d
         })
@@ -250,6 +271,34 @@ mod tests {
     #[test]
     fn text_file_named_mp4_errs() {
         assert!(convert_video(&fixtures().join("fake.mp4"), &params(), 60.0, 30).is_err());
+    }
+
+    #[test]
+    fn leading_black_frames_are_trimmed() {
+        let v = convert_video(&fixtures().join("fadein.mp4"), &params(), 60.0, 30).unwrap();
+        assert!(!v.frames[0].is_empty());
+        assert!((25..=35).contains(&v.frames.len()), "frames {}", v.frames.len());
+    }
+
+    #[test]
+    fn all_black_video_errs() {
+        assert!(convert_video(&fixtures().join("black.mp4"), &params(), 60.0, 30).is_err());
+    }
+
+    #[test]
+    fn converter_rebuilds_after_invalidate() {
+        let cache = tempfile::tempdir().unwrap();
+        let c = Converter::spawn(cache.path().to_path_buf(), params(), 60.0, 30, 1 << 30);
+        let v = fixtures().join("small.mp4");
+        c.request(v.clone());
+        assert!(wait_for(|| c.is_ready(&v)));
+        for e in std::fs::read_dir(cache.path()).unwrap().flatten() {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+        c.invalidate(&v);
+        assert!(!c.is_ready(&v));
+        assert!(wait_for(|| c.is_ready(&v)));
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
     }
 
     fn wait_for(f: impl Fn() -> bool) -> bool {

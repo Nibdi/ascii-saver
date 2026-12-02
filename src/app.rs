@@ -3,6 +3,7 @@
 use crate::anim::{Content, Director, Instance, Timings};
 use crate::cache;
 use crate::config::{self, Config};
+use crate::debounce::Debounce;
 use crate::grid::{convert_image, GridParams};
 use crate::media::{self, MediaKind};
 use crate::render::atlas::Atlas;
@@ -55,6 +56,8 @@ struct App {
     instances: Vec<Instance>,
     rng: rand::rngs::ThreadRng,
     first_frame_logged: bool,
+    /// Grid rebuilds wait until the window size has settled.
+    resize_wait: Debounce,
 }
 
 pub fn run(cfg: Config) {
@@ -74,6 +77,7 @@ pub fn run(cfg: Config) {
         instances: Vec::new(),
         rng: rand::rng(),
         first_frame_logged: false,
+        resize_wait: Debounce::new(Duration::from_millis(500)),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("event loop error: {e}");
@@ -126,6 +130,7 @@ impl App {
     /// (Re)build the size-dependent state: grid, director, converter.
     fn build_stage(&mut self, w: u32, h: u32) {
         let params = GridParams::from_config(&self.cfg, w, h);
+        eprintln!("window {w}x{h}: grid {}x{}", params.cols, params.rows);
         let timings = Timings {
             assemble: self.cfg.assemble_secs,
             scatter: self.cfg.scatter_secs,
@@ -179,9 +184,9 @@ impl App {
         let p_hash = cache::params_hash(&stage.params, self.cfg.max_video_secs, self.cfg.video_fps);
         for item in playable {
             let content = match item.kind {
-                MediaKind::Image => match image::open(&item.path) {
+                MediaKind::Image => match media::load_image(&item.path) {
                     Ok(img) => {
-                        let (grid, too_big) = convert_image(&img.to_rgb8(), &stage.params);
+                        let (grid, too_big) = convert_image(&img, &stage.params);
                         if too_big && self.reported.insert(item.path.with_extension("too-big")) {
                             eprintln!("too big, scaled with edge fade: {}", item.path.display());
                         }
@@ -211,7 +216,11 @@ impl App {
                             }
                             Content::Video(v)
                         }
-                        None => continue,
+                        None => {
+                            // Cache entry gone (evicted or corrupt): convert again.
+                            stage.converter.invalidate(&item.path);
+                            continue;
+                        }
                     }
                 }
             };
@@ -254,6 +263,12 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
+        if let Some((w, h)) = self.resize_wait.poll(now) {
+            let same = self.stage.as_ref().is_some_and(|s| GridParams::from_config(&self.cfg, w, h) == s.params);
+            if !same {
+                self.build_stage(w, h);
+            }
+        }
         if self.stage.as_ref().is_some_and(|s| s.director.wants_next()) {
             self.pick_next();
         }
@@ -300,13 +315,7 @@ impl App {
             gfx.surface.configure(&gfx.device, &gfx.config);
             gfx.renderer.resize(&gfx.device, w, h);
         }
-        let same = self.stage.as_ref().is_some_and(|s| {
-            let p = GridParams::from_config(&self.cfg, w, h);
-            p == s.params
-        });
-        if !same {
-            self.build_stage(w, h);
-        }
+        self.resize_wait.push(Instant::now(), (w, h));
     }
 }
 
