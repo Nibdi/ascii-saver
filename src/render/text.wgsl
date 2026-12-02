@@ -1,0 +1,57 @@
+// Instanced glyph quads, additive into a linear HDR scene texture.
+
+struct Globals {
+    // screen_w, screen_h, cell_w, cell_h
+    a: vec4<f32>,
+    // offset_x, offset_y, uv_cell_w, uv_cell_h
+    b: vec4<f32>,
+    // atlas_cols, unused...
+    c: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(
+    @builtin(vertex_index) vi: u32,
+    @location(0) ipos: vec2<f32>,
+    @location(1) icolor: vec4<f32>,
+    @location(2) iglyph: u32,
+) -> VOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
+        vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+    );
+    let corner = corners[vi];
+    let px = ipos + g.b.xy + corner * g.a.zw;
+    let ndc = vec2(px.x / g.a.x * 2.0 - 1.0, 1.0 - px.y / g.a.y * 2.0);
+
+    var glyph = iglyph;
+    if (glyph < 32u || glyph > 126u) {
+        glyph = 63u;
+    }
+    let i = glyph - 32u;
+    let cols = u32(g.c.x);
+    let cell = vec2(f32(i % cols), f32(i / cols));
+
+    var o: VOut;
+    o.pos = vec4(ndc, 0.0, 1.0);
+    o.uv = (cell + corner) * g.b.zw;
+    // Source colours are sRGB; the scene is linear.
+    o.color = vec4(pow(icolor.rgb, vec3(2.2)), icolor.a);
+    return o;
+}
+
+@fragment
+fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+    let cov = textureSample(atlas, samp, in.uv).r * in.color.a;
+    return vec4(in.color.rgb * cov, cov);
+}
