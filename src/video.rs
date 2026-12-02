@@ -291,14 +291,14 @@ impl Converter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::DEFAULT_RAMP;
     use std::process::Command;
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
-    fn params() -> GridParams {
+    pub(crate) fn params() -> GridParams {
         GridParams {
             cols: 40,
             rows: 20,
@@ -316,7 +316,7 @@ mod tests {
     }
 
     /// Generates tests/fixtures/{small,full,fake}.mp4 once per test run.
-    fn fixtures() -> &'static Path {
+    pub(crate) fn fixtures() -> &'static Path {
         static DIR: OnceLock<PathBuf> = OnceLock::new();
         DIR.get_or_init(|| {
             let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
