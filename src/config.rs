@@ -1,0 +1,170 @@
+//! Config file: defaults, loading, creation and path expansion.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_RAMP: &str = " .:-=+*#%@";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub folder: PathBuf,
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub threshold: f32,
+    pub ramp: String,
+    pub hold_secs: f32,
+    pub assemble_secs: f32,
+    pub scatter_secs: f32,
+    pub max_video_secs: f32,
+    pub video_fps: u32,
+    pub fps_cap: u32,
+    pub bloom_strength: f32,
+    pub drift_px: f32,
+    pub coverage_limit: f32,
+    pub too_big_scale: f32,
+    pub edge_margin: f32,
+    pub fade_width: f32,
+    pub cache_max_mb: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            folder: PathBuf::from("~/Pictures/Screensaver"),
+            cell_width: 12,
+            cell_height: 20,
+            threshold: 0.08,
+            ramp: DEFAULT_RAMP.to_string(),
+            hold_secs: 12.0,
+            assemble_secs: 3.0,
+            scatter_secs: 2.5,
+            max_video_secs: 60.0,
+            video_fps: 30,
+            fps_cap: 60,
+            bloom_strength: 0.8,
+            drift_px: 6.0,
+            coverage_limit: 0.60,
+            too_big_scale: 0.85,
+            edge_margin: 0.07,
+            fade_width: 0.12,
+            cache_max_mb: 2048,
+        }
+    }
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+}
+
+fn expand_tilde(p: &Path) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home().join(rest),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
+/// Fix up values after loading: expand `~`, clamp the edge margin, guard the ramp.
+fn normalize(mut c: Config) -> Config {
+    c.folder = expand_tilde(&c.folder);
+    c.edge_margin = c.edge_margin.clamp(0.05, 0.10);
+    if c.ramp.chars().count() < 2 || !c.ramp.is_ascii() {
+        c.ramp = DEFAULT_RAMP.to_string();
+    }
+    c.cell_width = c.cell_width.max(1);
+    c.cell_height = c.cell_height.max(1);
+    c.fps_cap = c.fps_cap.max(1);
+    c.video_fps = c.video_fps.max(1);
+    c
+}
+
+/// Load the config, writing defaults if the file does not exist.
+/// An unparsable file is reported and left untouched; defaults are used.
+pub fn load_or_create(path: &Path) -> Config {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match toml::from_str::<Config>(&text) {
+            Ok(c) => normalize(c),
+            Err(e) => {
+                eprintln!("config {}: {}; using defaults", path.display(), e);
+                normalize(Config::default())
+            }
+        },
+        Err(_) => {
+            let c = Config::default();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match toml::to_string_pretty(&c) {
+                Ok(text) => {
+                    if let Err(e) = std::fs::write(path, text) {
+                        eprintln!("config {}: could not write defaults: {}", path.display(), e);
+                    }
+                }
+                Err(e) => eprintln!("config: could not serialize defaults: {}", e),
+            }
+            normalize(c)
+        }
+    }
+}
+
+pub fn default_config_path() -> PathBuf {
+    home().join(".config/ascii-saver/config.toml")
+}
+
+pub fn cache_dir() -> PathBuf {
+    home().join(".cache/ascii-saver")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn missing_file_creates_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/config.toml");
+        let c = load_or_create(&p);
+        assert_eq!(c.threshold, 0.08);
+        assert!(p.exists());
+    }
+
+    #[test]
+    fn partial_file_fills_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "hold_secs = 5.0\n").unwrap();
+        let c = load_or_create(&p);
+        assert_eq!(c.hold_secs, 5.0);
+        assert_eq!(c.ramp, " .:-=+*#%@");
+    }
+
+    #[test]
+    fn bad_toml_returns_defaults_and_keeps_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "not = = toml").unwrap();
+        let c = load_or_create(&p);
+        assert_eq!(c.hold_secs, 12.0);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "not = = toml");
+    }
+
+    #[test]
+    fn edge_margin_is_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "edge_margin = 0.5\n").unwrap();
+        assert_eq!(load_or_create(&p).edge_margin, 0.10);
+        fs::write(&p, "edge_margin = 0.0\n").unwrap();
+        assert_eq!(load_or_create(&p).edge_margin, 0.05);
+    }
+
+    #[test]
+    fn tilde_folder_expands() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "folder = \"~/X\"\n").unwrap();
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(load_or_create(&p).folder, PathBuf::from(home).join("X"));
+    }
+}
