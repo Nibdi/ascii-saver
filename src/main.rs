@@ -2,6 +2,7 @@ mod anim;
 mod app;
 mod cache;
 mod config;
+mod daemon;
 mod debounce;
 mod example;
 mod grid;
