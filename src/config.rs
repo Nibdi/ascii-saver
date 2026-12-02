@@ -26,6 +26,20 @@ pub struct Config {
     pub edge_margin: f32,
     pub fade_width: f32,
     pub cache_max_mb: u64,
+    /// "fade" (default) or "swarm".
+    pub transition: String,
+    pub fade_secs: f32,
+}
+
+impl Config {
+    /// Fade length when the fade transition is used; None for swarm.
+    pub fn fade(&self) -> Option<f32> {
+        if self.transition.eq_ignore_ascii_case("swarm") {
+            None
+        } else {
+            Some(self.fade_secs.clamp(0.05, 5.0))
+        }
+    }
 }
 
 impl Default for Config {
@@ -49,6 +63,8 @@ impl Default for Config {
             edge_margin: 0.07,
             fade_width: 0.12,
             cache_max_mb: 2048,
+            transition: "fade".to_string(),
+            fade_secs: 0.6,
         }
     }
 }
@@ -157,6 +173,19 @@ mod tests {
         assert_eq!(load_or_create(&p).edge_margin, 0.10);
         fs::write(&p, "edge_margin = 0.0\n").unwrap();
         assert_eq!(load_or_create(&p).edge_margin, 0.05);
+    }
+
+    #[test]
+    fn transition_defaults_to_fade() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "hold_secs = 5.0\n").unwrap();
+        let c = load_or_create(&p);
+        assert_eq!(c.fade(), Some(0.6));
+        fs::write(&p, "transition = \"swarm\"\n").unwrap();
+        assert_eq!(load_or_create(&p).fade(), None);
+        fs::write(&p, "transition = \"sparkle\"\nfade_secs = 0.3\n").unwrap();
+        assert_eq!(load_or_create(&p).fade(), Some(0.3));
     }
 
     #[test]

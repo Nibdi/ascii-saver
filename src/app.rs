@@ -22,7 +22,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
 /// How often the folder is re-checked while nothing is playable.
-const RESCAN: Duration = Duration::from_secs(5);
+const RESCAN: Duration = Duration::from_secs(1);
 
 struct Gfx {
     window: Arc<Window>,
@@ -135,6 +135,7 @@ impl App {
             assemble: self.cfg.assemble_secs,
             scatter: self.cfg.scatter_secs,
             hold: self.cfg.hold_secs,
+            fade: self.cfg.fade(),
         };
         let director = Director::new(
             self.cfg.cell_width as f32,

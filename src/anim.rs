@@ -35,6 +35,8 @@ pub struct Timings {
     pub assemble: f32,
     pub scatter: f32,
     pub hold: f32,
+    /// Some(secs): fade in and out in place instead of swarming.
+    pub fade: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +85,8 @@ pub struct Director {
     /// Last occupied content of each cell, so fading-out cells keep their look.
     cell_last: Vec<Option<crate::grid::Cell>>,
     size: [f32; 2],
+    /// Show-phase time at which the item ends (hold time or video length).
+    show_end: f32,
 }
 
 impl Director {
@@ -100,6 +104,7 @@ impl Director {
             leftovers: Vec::new(),
             cell_alpha: Vec::new(),
             cell_last: Vec::new(),
+            show_end: 0.0,
             size: [cols as f32 * cell_w, rows as f32 * cell_h],
         }
     }
@@ -149,9 +154,21 @@ impl Director {
         }
         self.cell_alpha = first.cells.iter().map(|c| if c.is_some() { 1.0 } else { 0.0 }).collect();
         self.cell_last = first.cells.clone();
+        self.show_end = match &c {
+            Content::Still(_) => self.timings.hold,
+            Content::Video(v) => v.frames.len() as f32 / v.fps.max(1) as f32,
+        };
+        if self.timings.fade.is_some() {
+            for p in &mut particles {
+                p.pos = p.target;
+                p.alpha = 1.0;
+            }
+            self.phase = Phase::Show;
+        } else {
+            self.phase = Phase::Assemble;
+        }
         self.particles = particles;
         self.content = Some(c);
-        self.phase = Phase::Assemble;
         self.t = 0.0;
     }
 
@@ -160,9 +177,29 @@ impl Director {
     }
 
     pub fn skip(&mut self) {
-        if matches!(self.phase, Phase::Assemble | Phase::Show) {
-            self.begin_scatter();
+        match (self.timings.fade, self.phase) {
+            (Some(f), Phase::Show) => self.show_end = self.show_end.min(self.t + f),
+            (None, Phase::Assemble | Phase::Show) => self.begin_scatter(),
+            _ => {}
         }
+    }
+
+    /// Fade-mode brightness envelope: ramps in from 0 and out to 0 at show_end.
+    fn envelope(&self) -> f32 {
+        match (self.timings.fade, self.phase) {
+            (Some(f), Phase::Show) => {
+                let f = f.max(1e-3);
+                (self.t / f).min((self.show_end - self.t) / f).clamp(0.0, 1.0)
+            }
+            _ => 1.0,
+        }
+    }
+
+    fn end_item(&mut self) {
+        self.particles.clear();
+        self.content = None;
+        self.phase = Phase::Idle;
+        self.t = 0.0;
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -251,11 +288,15 @@ impl Director {
                 }
             }
             Phase::Show => {
-                if let Some(len) = self.video_len() {
-                    if self.t >= len {
+                if self.t >= self.show_end {
+                    if self.timings.fade.is_some() {
+                        self.end_item();
+                    } else {
                         self.begin_scatter();
-                        return;
                     }
+                    return;
+                }
+                if self.video_len().is_some() {
                     let step = (dt / CELL_FADE).min(1.0);
                     let cells: Vec<Option<crate::grid::Cell>> =
                         self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
@@ -267,10 +308,6 @@ impl Director {
                         }
                     }
                 } else {
-                    if self.t >= self.timings.hold {
-                        self.begin_scatter();
-                        return;
-                    }
                     for p in &mut self.particles {
                         p.flicker = (p.flicker - dt).max(0.0);
                         if self.rng.random_bool(0.002) {
@@ -320,17 +357,22 @@ impl Director {
         match self.phase {
             Phase::Idle => {}
             Phase::Show if self.video_len().is_some() => {
+                let env = self.envelope();
                 for (idx, (a, last)) in self.cell_alpha.iter().zip(&self.cell_last).enumerate() {
-                    if let (true, Some(c)) = (*a > 0.001, last) {
-                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a, c.glyph));
+                    if let (true, Some(c)) = (*a * env > 0.001, last) {
+                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a * env, c.glyph));
                     }
                 }
             }
             Phase::Show => {
                 let breathe = 0.95 + 0.05 * (self.t * 0.8).cos();
+                let env = self.envelope();
+                if env <= 0.001 {
+                    return;
+                }
                 for p in &self.particles {
                     let a = if p.flicker > 0.0 { 0.5 } else { breathe };
-                    out.push(inst(p.pos, p.color, a, p.glyph));
+                    out.push(inst(p.pos, p.color, a * env, p.glyph));
                 }
             }
             Phase::Assemble | Phase::Scatter => {
@@ -349,7 +391,69 @@ mod tests {
     use super::*;
     use crate::grid::Cell;
 
-    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0 };
+    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None };
+    const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5) };
+
+    fn alphas(d: &Director) -> Vec<f32> {
+        collect(d).iter().map(|i| i.color[3]).collect()
+    }
+
+    #[test]
+    fn fade_mode_fades_in_place() {
+        let mut d = Director::new(CW, CH, 10, 5, F, 42);
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        assert_eq!(d.phase(), Phase::Show);
+        d.update(0.25);
+        let inst = collect(&d);
+        let mut got: Vec<[f32; 2]> = inst.iter().map(|i| i.pos).collect();
+        got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(got, positions(&SEVEN));
+        assert!(inst.iter().all(|i| (i.color[3] - 0.5).abs() < 0.06), "{:?}", alphas(&d));
+    }
+
+    #[test]
+    fn fade_mode_fades_out_then_requests_next() {
+        let mut d = Director::new(CW, CH, 10, 5, F, 42);
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(1.0);
+        d.update(F.hold - 1.0 - 0.1);
+        assert!(alphas(&d).iter().all(|a| *a < 0.25 && *a > 0.1), "{:?}", alphas(&d));
+        d.update(0.11);
+        assert!(d.wants_next());
+        assert!(collect(&d).is_empty());
+    }
+
+    #[test]
+    fn fade_mode_video_fades_while_playing() {
+        let a = grid_with(&[(1, 1)]);
+        let b = grid_with(&[(5, 3)]);
+        // 2 s video: frames 0..9 = a, 10..19 = b
+        let mut frames = vec![a; 10];
+        frames.extend(vec![b; 10]);
+        let v = VideoGrids { fps: 10, frames, too_big: false };
+        let mut d = Director::new(CW, CH, 10, 5, F, 42);
+        d.set_next(Content::Video(v));
+        d.update(0.1);
+        d.update(1.75);
+        let inst = collect(&d);
+        assert_eq!(inst.len(), 1);
+        assert_eq!(inst[0].pos, [5.0 * CW, 3.0 * CH]);
+        assert!((inst[0].color[3] - 0.3).abs() < 0.06, "{}", inst[0].color[3]);
+        d.update(0.2);
+        assert!(d.wants_next());
+    }
+
+    #[test]
+    fn fade_mode_skip_fades_out_quickly() {
+        let mut d = Director::new(CW, CH, 10, 5, F, 42);
+        d.set_next(Content::Still(grid_with(&SEVEN)));
+        d.update(2.0);
+        d.skip();
+        d.update(0.25);
+        assert!(alphas(&d).iter().all(|a| *a < 0.6));
+        d.update(0.3);
+        assert!(d.wants_next());
+    }
     const CW: f32 = 12.0;
     const CH: f32 = 20.0;
 
