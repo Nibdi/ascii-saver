@@ -13,6 +13,7 @@ mod screen_off;
 mod settings;
 mod show;
 mod video;
+mod wl;
 
 fn main() {
     if std::env::args().any(|a| a == "--install-screen-off") {
@@ -39,6 +40,11 @@ fn main() {
             }
         }
         return;
+    }
+    if std::env::args().any(|a| a == "--saver") {
+        let cfg = config::load_or_create(&config::default_config_path());
+        let from_daemon = std::env::args().any(|a| a == "--from-daemon");
+        std::process::exit(saver::run(cfg, from_daemon));
     }
     if std::env::args().any(|a| a == "--settings") {
         settings::run(config::default_config_path());
