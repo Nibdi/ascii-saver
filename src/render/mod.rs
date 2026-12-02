@@ -382,6 +382,13 @@ impl Renderer {
         Targets { scene, levels, passes, composite_src, composite_levels }
     }
 
+    /// Change the glow strength; takes effect on the next render.
+    pub fn set_bloom_strength(&mut self, device: &wgpu::Device, s: f32) {
+        self.bloom_strength = s;
+        let (w, h) = (self.width, self.height);
+        self.resize(device, w, h);
+    }
+
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         self.width = width.max(1);
         self.height = height.max(1);
@@ -489,6 +496,58 @@ mod tests {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    /// Render `inst` into a fresh w x h Rgba8Unorm texture and read it back.
+    fn draw(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer, w: u32, h: u32, inst: &[Instance]) -> Vec<u8> {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        r.render(device, queue, &tex.create_view(&Default::default()), inst, [0.0, 0.0]);
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (w * h * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buf.slice(..).get_mapped_range().unwrap().to_vec();
+        data
+    }
+
+    #[test]
+    fn bloom_strength_changes_halo() {
+        let Some((device, queue)) = headless() else {
+            eprintln!("no GPU adapter, skipping");
+            return;
+        };
+        let (w, h) = (256u32, 128u32);
+        let atlas = Atlas::build(FONT, 12, 20);
+        let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
+        let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
+        let at = |d: &Vec<u8>| d[((60 * w + 122) * 4) as usize];
+        let off = draw(&device, &queue, &mut r, w, h, &inst);
+        r.set_bloom_strength(&device, 2.0);
+        let on = draw(&device, &queue, &mut r, w, h, &inst);
+        assert!(at(&on) > at(&off) + 5, "halo {} vs {}", at(&on), at(&off));
     }
 
     #[test]
