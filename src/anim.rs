@@ -39,6 +39,8 @@ pub struct Timings {
     pub fade: Option<f32>,
     /// Minimum seconds a video cell keeps its letter before it may change.
     pub glyph_hold: f32,
+    /// Each cell's hold is drawn from glyph_hold * (1 +- glyph_jitter).
+    pub glyph_jitter: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +91,8 @@ pub struct Director {
     /// Letter currently shown per video cell (0 = none yet) and when it last changed.
     cell_glyph: Vec<u8>,
     cell_changed: Vec<f32>,
+    /// This cell's current hold time, redrawn within the jitter range on each change.
+    cell_hold: Vec<f32>,
     size: [f32; 2],
     /// Show-phase time at which the item ends (hold time or video length).
     show_end: f32,
@@ -111,6 +115,7 @@ impl Director {
             cell_last: Vec::new(),
             cell_glyph: Vec::new(),
             cell_changed: Vec::new(),
+            cell_hold: Vec::new(),
             show_end: 0.0,
             size: [cols as f32 * cell_w, rows as f32 * cell_h],
         }
@@ -120,6 +125,13 @@ impl Director {
         let c = idx as u32 % self.cols;
         let r = idx as u32 / self.cols;
         [c as f32 * self.cell_w, r as f32 * self.cell_h]
+    }
+
+    /// A hold time within glyph_hold * (1 +- glyph_jitter).
+    fn draw_hold(&mut self) -> f32 {
+        let j = self.timings.glyph_jitter.clamp(0.0, 1.0);
+        let k = if j > 0.0 { self.rng.random_range(-j..=j) } else { 0.0 };
+        self.timings.glyph_hold * (1.0 + k)
     }
 
     fn first_frame(c: &Content) -> Option<&Grid> {
@@ -163,6 +175,7 @@ impl Director {
         self.cell_last = first.cells.clone();
         self.cell_glyph = first.cells.iter().map(|c| c.map_or(0, |c| c.glyph)).collect();
         self.cell_changed = vec![0.0; first.cells.len()];
+        self.cell_hold = (0..first.cells.len()).map(|_| self.draw_hold()).collect();
         self.show_end = match &c {
             Content::Still(_) => self.timings.hold,
             Content::Video(v) => v.frames.len() as f32 / v.fps.max(1) as f32,
@@ -309,17 +322,18 @@ impl Director {
                     let step = (dt / CELL_FADE).min(1.0);
                     let cells: Vec<Option<crate::grid::Cell>> =
                         self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
-                    let (t, hold) = (self.t, self.timings.glyph_hold);
+                    let t = self.t;
                     for (idx, cell) in cells.into_iter().enumerate() {
                         let goal = if cell.is_some() { 1.0 } else { 0.0 };
                         let a = &mut self.cell_alpha[idx];
                         *a += (goal - *a).clamp(-step, step);
                         if let Some(c) = cell {
                             self.cell_last[idx] = cell;
-                            let shown = &mut self.cell_glyph[idx];
-                            if *shown == 0 || (c.glyph != *shown && t - self.cell_changed[idx] >= hold) {
-                                *shown = c.glyph;
+                            let shown = self.cell_glyph[idx];
+                            if shown == 0 || (c.glyph != shown && t - self.cell_changed[idx] >= self.cell_hold[idx]) {
+                                self.cell_glyph[idx] = c.glyph;
                                 self.cell_changed[idx] = t;
+                                self.cell_hold[idx] = self.draw_hold();
                             }
                         }
                     }
@@ -411,8 +425,8 @@ mod tests {
     use super::*;
     use crate::grid::Cell;
 
-    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None, glyph_hold: 0.0 };
-    const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5), glyph_hold: 0.0 };
+    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None, glyph_hold: 0.0, glyph_jitter: 0.0 };
+    const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5), glyph_hold: 0.0, glyph_jitter: 0.0 };
 
     /// 3 s video where cell (1,1) flips between '@' and '#' every frame.
     fn flicker_video() -> VideoGrids {
@@ -444,6 +458,48 @@ mod tests {
         let held = Timings { glyph_hold: 0.5, ..F };
         assert_eq!(glyphs_seen(held, 9).len(), 1);
         assert_eq!(glyphs_seen(held, 14).len(), 2);
+    }
+
+    /// First letter-change time of every cell, all cells flipping each frame at 40 fps.
+    fn first_changes(t: Timings) -> Vec<f32> {
+        let frames = (0..120)
+            .map(|i| Grid {
+                cols: 10,
+                rows: 5,
+                cells: vec![Some(Cell { glyph: if i % 2 == 0 { b'@' } else { b'#' }, rgb: [255, 255, 255] }); 50],
+            })
+            .collect();
+        let mut d = Director::new(CW, CH, 10, 5, t, 7);
+        d.set_next(Content::Video(VideoGrids { fps: 40, frames, too_big: false }));
+        let mut first = vec![None; 50];
+        let mut now = 0.0;
+        for _ in 0..100 {
+            d.update(0.01);
+            now += 0.01;
+            for (k, i) in collect(&d).iter().enumerate() {
+                if i.glyph != b'@' as u32 && first[k].is_none() {
+                    first[k] = Some(now);
+                }
+            }
+        }
+        first.into_iter().map(|f| f.expect("every cell changes")).collect()
+    }
+
+    #[test]
+    fn glyph_hold_jitter_spreads_changes() {
+        let times = first_changes(Timings { glyph_hold: 0.5, glyph_jitter: 0.25, ..F });
+        let lo = times.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = times.iter().cloned().fold(0.0, f32::max);
+        assert!(lo >= 0.37 && hi <= 0.68, "range {lo}..{hi}");
+        assert!(hi - lo > 0.12, "not spread: {lo}..{hi}");
+    }
+
+    #[test]
+    fn glyph_hold_no_jitter_changes_together() {
+        let times = first_changes(Timings { glyph_hold: 0.5, glyph_jitter: 0.0, ..F });
+        let lo = times.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = times.iter().cloned().fold(0.0, f32::max);
+        assert!(hi - lo < 0.02, "{lo}..{hi}");
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct Config {
     pub fade_secs: f32,
     /// Seconds a video cell keeps its letter before it may change; 0 = off.
     pub glyph_hold_secs: f32,
+    /// Random spread of each cell's hold, as a fraction (0.25 = +-25%).
+    pub glyph_hold_jitter: f32,
 }
 
 impl Config {
@@ -68,6 +70,7 @@ impl Default for Config {
             transition: "fade".to_string(),
             fade_secs: 0.6,
             glyph_hold_secs: 0.5,
+            glyph_hold_jitter: 0.25,
         }
     }
 }
@@ -90,6 +93,7 @@ fn normalize(mut c: Config) -> Config {
     c.edge_margin = c.edge_margin.clamp(0.0, 0.4);
     c.fade_width = c.fade_width.max(0.0);
     c.glyph_hold_secs = c.glyph_hold_secs.max(0.0);
+    c.glyph_hold_jitter = c.glyph_hold_jitter.clamp(0.0, 1.0);
     if c.ramp.chars().count() < 2 || !c.ramp.is_ascii() {
         c.ramp = DEFAULT_RAMP.to_string();
     }
@@ -204,6 +208,18 @@ mod tests {
         assert_eq!(load_or_create(&p).glyph_hold_secs, 0.5);
         fs::write(&p, "glyph_hold_secs = -2.0\n").unwrap();
         assert_eq!(load_or_create(&p).glyph_hold_secs, 0.0);
+    }
+
+    #[test]
+    fn glyph_jitter_default_and_clamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "hold_secs = 5.0\n").unwrap();
+        assert_eq!(load_or_create(&p).glyph_hold_jitter, 0.25);
+        fs::write(&p, "glyph_hold_jitter = 3.0\n").unwrap();
+        assert_eq!(load_or_create(&p).glyph_hold_jitter, 1.0);
+        fs::write(&p, "glyph_hold_jitter = -1.0\n").unwrap();
+        assert_eq!(load_or_create(&p).glyph_hold_jitter, 0.0);
     }
 
     #[test]
