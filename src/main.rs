@@ -7,6 +7,7 @@ mod example;
 mod grid;
 mod media;
 mod render;
+mod settings;
 mod video;
 
 fn main() {
