@@ -139,6 +139,32 @@ pub fn load_or_create(path: &Path) -> Config {
     }
 }
 
+/// Load the file as written (no `~` expansion or clamping), for the settings
+/// window. A missing file gives defaults; a parse error is returned.
+pub fn load_raw(path: &Path) -> Result<Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str::<Config>(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Write the config as TOML via a temp file and rename.
+pub fn save(path: &Path, c: &Config) -> std::io::Result<()> {
+    let text = toml::to_string_pretty(c).map_err(std::io::Error::other)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// The config as the screensaver would use it (`~` expanded, values clamped).
+pub fn normalized(c: &Config) -> Config {
+    normalize(c.clone())
+}
+
 pub fn default_config_path() -> PathBuf {
     home().join(".config/ascii-saver/config.toml")
 }
@@ -226,6 +252,43 @@ mod tests {
         assert_eq!(load_or_create(&p).glyph_hold_jitter, 1.0);
         fs::write(&p, "glyph_hold_jitter = -1.0\n").unwrap();
         assert_eq!(load_or_create(&p).glyph_hold_jitter, 0.0);
+    }
+
+    #[test]
+    fn raw_keeps_tilde() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        save(&p, &Config::default()).unwrap();
+        assert_eq!(load_raw(&p).unwrap().folder, PathBuf::from("~/Pictures/Screensaver"));
+    }
+
+    #[test]
+    fn raw_reports_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        fs::write(&p, "x = = y").unwrap();
+        let e = load_raw(&p).unwrap_err();
+        assert!(e.contains("line"), "{e}");
+    }
+
+    #[test]
+    fn raw_missing_is_default() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_raw(&dir.path().join("none.toml")).unwrap().hold_secs, 12.0);
+    }
+
+    #[test]
+    fn save_roundtrip_all_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/c.toml");
+        let mut c = Config::default();
+        c.ramp = " .'`^\",:;\\/@".to_string();
+        c.bloom_strength = 1.7;
+        c.zoom_fill = "off".to_string();
+        save(&p, &c).unwrap();
+        let back = load_raw(&p).unwrap();
+        assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&c).unwrap());
+        assert!(!dir.path().join("sub/c.toml.tmp").exists());
     }
 
     #[test]
