@@ -45,6 +45,8 @@ struct Preview {
     director: Director,
     params: GridParams,
     clip: VideoGrids,
+    /// Cell size of the atlas and grid this preview was built with.
+    cell: (u32, u32),
 }
 
 struct Host {
@@ -58,6 +60,8 @@ struct Host {
     preview: Option<Preview>,
     preparer: Option<Preparer>,
     latest_gen: u64,
+    /// Config snapshot per requested generation, oldest first.
+    requested: Vec<(u64, Config)>,
     prep_error: Option<String>,
     pending: Option<(Instant, Change)>,
     fullscreen: bool,
@@ -92,6 +96,7 @@ pub fn run(path: PathBuf) {
         prep_error: if preparer.is_none() { Some("example clip unavailable".into()) } else { None },
         preparer,
         latest_gen: 0,
+        requested: Vec::new(),
         pending: None,
         fullscreen: false,
         start: now,
@@ -119,6 +124,7 @@ impl Host {
         let cfg = self.effective();
         if let Some(p) = &self.preparer {
             self.latest_gen = p.request(GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H), cfg.video_fps);
+            self.requested.push((self.latest_gen, cfg));
         }
     }
 
@@ -139,6 +145,7 @@ impl Host {
     fn accept_prepared(&mut self) {
         let Some(result) = self.preparer.as_ref().and_then(|p| p.poll()) else { return };
         let (generation, result) = result;
+        let Some(built) = take_snapshot(&mut self.requested, generation) else { return };
         // Stale results only help while nothing is shown yet.
         if generation != self.latest_gen && self.preview.is_some() {
             return;
@@ -148,9 +155,11 @@ impl Host {
             Ok(clip) => {
                 self.prep_error = None;
                 let Some(gfx) = &self.gfx else { return };
-                let cfg = self.effective();
-                let params = GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H);
-                let atlas = Atlas::build(FONT, cfg.cell_width, cfg.cell_height);
+                // Grid and atlas follow the config the clip was converted with.
+                let cell = (built.cell_width, built.cell_height);
+                let cfg = preview_config(cell, &self.effective());
+                let params = GridParams::from_config(&built, PREVIEW_W, PREVIEW_H);
+                let atlas = Atlas::build(FONT, cell.0, cell.1);
                 let renderer = Renderer::new(
                     &gfx.device,
                     &gfx.queue,
@@ -161,7 +170,7 @@ impl Host {
                     cfg.bloom_strength,
                 );
                 let director = Self::new_director(&cfg, &params, &clip);
-                self.preview = Some(Preview { renderer, director, params, clip });
+                self.preview = Some(Preview { renderer, director, params, clip, cell });
             }
         }
     }
@@ -174,7 +183,7 @@ impl Host {
             if change == Change::Instant {
                 let cfg = self.effective();
                 if let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) {
-                    p.renderer.set_bloom_strength(&gfx.device, cfg.bloom_strength);
+                    p.renderer.set_bloom_strength(&gfx.device, &gfx.queue, cfg.bloom_strength);
                 }
             } else {
                 let strongest = self.pending.map(|(_, c)| c.max(change)).unwrap_or(change);
@@ -189,12 +198,12 @@ impl Host {
                     Change::Reprepare => self.request_prepare(),
                     _ => {
                         if let Some(p) = self.preview.as_mut() {
-                            p.director = Self::new_director(&cfg, &p.params, &p.clip);
+                            p.director = Self::new_director(&preview_config(p.cell, &cfg), &p.params, &p.clip);
                         }
                     }
                 }
                 if let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) {
-                    p.renderer.set_bloom_strength(&gfx.device, cfg.bloom_strength);
+                    p.renderer.set_bloom_strength(&gfx.device, &gfx.queue, cfg.bloom_strength);
                 }
             }
         }
@@ -210,8 +219,8 @@ impl Host {
         self.instances.clear();
         p.director.instances(&mut self.instances);
         let t = (now - self.start).as_secs_f32();
-        let used_w = (p.params.cols * cfg.cell_width) as f32;
-        let used_h = (p.params.rows * cfg.cell_height) as f32;
+        let used_w = (p.params.cols * p.cell.0) as f32;
+        let used_h = (p.params.rows * p.cell.1) as f32;
         let offset = [
             (PREVIEW_W as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
             (PREVIEW_H as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
@@ -481,5 +490,51 @@ impl ApplicationHandler for Host {
             }
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}
+
+/// The config snapshot a conversion was requested with. Drops it and any
+/// older snapshots, which can no longer arrive as newer results.
+fn take_snapshot(requested: &mut Vec<(u64, Config)>, generation: u64) -> Option<Config> {
+    let found = requested.iter().position(|r| r.0 == generation).map(|i| requested[i].1.clone());
+    requested.retain(|r| r.0 > generation);
+    found
+}
+
+/// The current config, but with the cell size the preview was built with, so
+/// the director and layout always match the converted grid and the atlas.
+fn preview_config(cell: (u32, u32), current: &Config) -> Config {
+    let mut c = current.clone();
+    c.cell_width = cell.0;
+    c.cell_height = cell.1;
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_w(w: u32) -> Config {
+        let mut c = Config::default();
+        c.cell_width = w;
+        c
+    }
+
+    #[test]
+    fn snapshot_matches_generation() {
+        let mut req = vec![(1, cfg_w(12)), (2, cfg_w(16)), (3, cfg_w(20))];
+        assert_eq!(take_snapshot(&mut req, 2).unwrap().cell_width, 16);
+        assert_eq!(req.iter().map(|r| r.0).collect::<Vec<_>>(), vec![3]);
+        assert!(take_snapshot(&mut req, 1).is_none());
+    }
+
+    #[test]
+    fn preview_keeps_built_cell_size() {
+        let mut cur = cfg_w(20);
+        cur.cell_height = 30;
+        cur.fade_secs = 0.3;
+        let c = preview_config((12, 20), &cur);
+        assert_eq!((c.cell_width, c.cell_height), (12, 20));
+        assert_eq!(c.fade_secs, 0.3);
     }
 }

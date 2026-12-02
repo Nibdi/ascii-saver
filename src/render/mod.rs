@@ -39,6 +39,8 @@ struct Targets {
     /// Flat list of views indexed by `Pass::target` (0 = scene, then a0, b0, a1, b1, ...).
     passes: Vec<(Pass, &'static str)>,
     composite_src: wgpu::BindGroup,
+    /// Uniforms of the composite pass; holds the glow strength.
+    composite_params: wgpu::Buffer,
     composite_levels: wgpu::BindGroup,
 }
 
@@ -367,8 +369,17 @@ impl Renderer {
             passes.push((Pass { bind: bind(&levels[i][0], hz), target: 2 + 2 * i }, "blur"));
             passes.push((Pass { bind: bind(&levels[i][1], vt), target: 1 + 2 * i }, "blur"));
         }
-        let comp = PassParams { a: [0.0; 4], b: [BLOOM_THRESHOLD, bloom_strength, if gamma_out { 1.0 } else { 0.0 }, 0.0] };
-        let composite_src = bind(&scene, comp);
+        let comp = Self::composite_params(bloom_strength, gamma_out);
+        let composite_params = uniform_buffer(device, &comp);
+        let composite_src = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("composite"),
+            layout: single,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: composite_params.as_entire_binding() },
+            ],
+        });
         let composite_levels = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("levels"),
             layout: levels_layout,
@@ -379,14 +390,21 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&levels[3][0]) },
             ],
         });
-        Targets { scene, levels, passes, composite_src, composite_levels }
+        Targets { scene, levels, passes, composite_src, composite_params, composite_levels }
     }
 
     /// Change the glow strength; takes effect on the next render.
-    pub fn set_bloom_strength(&mut self, device: &wgpu::Device, s: f32) {
+    pub fn set_bloom_strength(&mut self, _device: &wgpu::Device, queue: &wgpu::Queue, s: f32) {
+        if s == self.bloom_strength {
+            return;
+        }
         self.bloom_strength = s;
-        let (w, h) = (self.width, self.height);
-        self.resize(device, w, h);
+        let params = Self::composite_params(s, self.gamma_out);
+        queue.write_buffer(&self.targets.composite_params, 0, bytemuck::bytes_of(&params));
+    }
+
+    fn composite_params(bloom_strength: f32, gamma_out: bool) -> PassParams {
+        PassParams { a: [0.0; 4], b: [BLOOM_THRESHOLD, bloom_strength, if gamma_out { 1.0 } else { 0.0 }, 0.0] }
     }
 
     pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -545,9 +563,22 @@ mod tests {
         let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
         let at = |d: &Vec<u8>| d[((60 * w + 122) * 4) as usize];
         let off = draw(&device, &queue, &mut r, w, h, &inst);
-        r.set_bloom_strength(&device, 2.0);
+        r.set_bloom_strength(&device, &queue, 2.0);
         let on = draw(&device, &queue, &mut r, w, h, &inst);
         assert!(at(&on) > at(&off) + 5, "halo {} vs {}", at(&on), at(&off));
+    }
+
+    #[test]
+    fn bloom_strength_keeps_targets() {
+        let Some((device, queue)) = headless() else {
+            eprintln!("no GPU adapter, skipping");
+            return;
+        };
+        let atlas = Atlas::build(FONT, 12, 20);
+        let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, 256, 128, &atlas, 0.0);
+        let before = r.targets.scene.clone();
+        r.set_bloom_strength(&device, &queue, 1.5);
+        assert!(r.targets.scene == before, "glow change reallocated the bloom targets");
     }
 
     #[test]
