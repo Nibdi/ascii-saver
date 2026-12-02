@@ -7,10 +7,36 @@ mod example;
 mod grid;
 mod media;
 mod render;
+mod screen_off;
 mod settings;
 mod video;
 
 fn main() {
+    if std::env::args().any(|a| a == "--install-screen-off") {
+        let cfg = config::load_or_create(&config::default_config_path());
+        match screen_off::take_over(&screen_off::cosmic_file(), &screen_off::orig_file(), cfg.screen_off_ms()) {
+            Ok(o @ screen_off::Outcome::Changed { .. }) => println!(
+                "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",
+                screen_off::describe(&o)
+            ),
+            Ok(o) => println!("{}", screen_off::describe(&o)),
+            Err(e) => {
+                eprintln!("could not change COSMIC screen-off: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--restore-screen-off") {
+        match screen_off::restore(&screen_off::cosmic_file(), &screen_off::orig_file()) {
+            Ok(o) => println!("{}", screen_off::describe(&o).replace("changed from", "set back from")),
+            Err(e) => {
+                eprintln!("could not restore COSMIC screen-off: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--settings") {
         settings::run(config::default_config_path());
         return;
