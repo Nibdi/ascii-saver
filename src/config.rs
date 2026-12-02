@@ -29,6 +29,8 @@ pub struct Config {
     /// "fade" (default) or "swarm".
     pub transition: String,
     pub fade_secs: f32,
+    /// Seconds a video cell keeps its letter before it may change; 0 = off.
+    pub glyph_hold_secs: f32,
 }
 
 impl Config {
@@ -65,6 +67,7 @@ impl Default for Config {
             cache_max_mb: 2048,
             transition: "fade".to_string(),
             fade_secs: 0.6,
+            glyph_hold_secs: 0.5,
         }
     }
 }
@@ -86,6 +89,7 @@ fn normalize(mut c: Config) -> Config {
     // 0 = no margin; above 0.4 nothing would be left on screen.
     c.edge_margin = c.edge_margin.clamp(0.0, 0.4);
     c.fade_width = c.fade_width.max(0.0);
+    c.glyph_hold_secs = c.glyph_hold_secs.max(0.0);
     if c.ramp.chars().count() < 2 || !c.ramp.is_ascii() {
         c.ramp = DEFAULT_RAMP.to_string();
     }
@@ -190,6 +194,16 @@ mod tests {
         assert_eq!(load_or_create(&p).fade(), None);
         fs::write(&p, "transition = \"sparkle\"\nfade_secs = 0.3\n").unwrap();
         assert_eq!(load_or_create(&p).fade(), Some(0.3));
+    }
+
+    #[test]
+    fn glyph_hold_default_and_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "hold_secs = 5.0\n").unwrap();
+        assert_eq!(load_or_create(&p).glyph_hold_secs, 0.5);
+        fs::write(&p, "glyph_hold_secs = -2.0\n").unwrap();
+        assert_eq!(load_or_create(&p).glyph_hold_secs, 0.0);
     }
 
     #[test]

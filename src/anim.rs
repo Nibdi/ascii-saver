@@ -37,6 +37,8 @@ pub struct Timings {
     pub hold: f32,
     /// Some(secs): fade in and out in place instead of swarming.
     pub fade: Option<f32>,
+    /// Minimum seconds a video cell keeps its letter before it may change.
+    pub glyph_hold: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,6 +86,9 @@ pub struct Director {
     cell_alpha: Vec<f32>,
     /// Last occupied content of each cell, so fading-out cells keep their look.
     cell_last: Vec<Option<crate::grid::Cell>>,
+    /// Letter currently shown per video cell (0 = none yet) and when it last changed.
+    cell_glyph: Vec<u8>,
+    cell_changed: Vec<f32>,
     size: [f32; 2],
     /// Show-phase time at which the item ends (hold time or video length).
     show_end: f32,
@@ -104,6 +109,8 @@ impl Director {
             leftovers: Vec::new(),
             cell_alpha: Vec::new(),
             cell_last: Vec::new(),
+            cell_glyph: Vec::new(),
+            cell_changed: Vec::new(),
             show_end: 0.0,
             size: [cols as f32 * cell_w, rows as f32 * cell_h],
         }
@@ -154,6 +161,8 @@ impl Director {
         }
         self.cell_alpha = first.cells.iter().map(|c| if c.is_some() { 1.0 } else { 0.0 }).collect();
         self.cell_last = first.cells.clone();
+        self.cell_glyph = first.cells.iter().map(|c| c.map_or(0, |c| c.glyph)).collect();
+        self.cell_changed = vec![0.0; first.cells.len()];
         self.show_end = match &c {
             Content::Still(_) => self.timings.hold,
             Content::Video(v) => v.frames.len() as f32 / v.fps.max(1) as f32,
@@ -300,11 +309,18 @@ impl Director {
                     let step = (dt / CELL_FADE).min(1.0);
                     let cells: Vec<Option<crate::grid::Cell>> =
                         self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
-                    for ((a, last), cell) in self.cell_alpha.iter_mut().zip(self.cell_last.iter_mut()).zip(cells) {
+                    let (t, hold) = (self.t, self.timings.glyph_hold);
+                    for (idx, cell) in cells.into_iter().enumerate() {
                         let goal = if cell.is_some() { 1.0 } else { 0.0 };
+                        let a = &mut self.cell_alpha[idx];
                         *a += (goal - *a).clamp(-step, step);
-                        if cell.is_some() {
-                            *last = cell;
+                        if let Some(c) = cell {
+                            self.cell_last[idx] = cell;
+                            let shown = &mut self.cell_glyph[idx];
+                            if *shown == 0 || (c.glyph != *shown && t - self.cell_changed[idx] >= hold) {
+                                *shown = c.glyph;
+                                self.cell_changed[idx] = t;
+                            }
                         }
                     }
                 } else {
@@ -360,7 +376,11 @@ impl Director {
                 let env = self.envelope();
                 for (idx, (a, last)) in self.cell_alpha.iter().zip(&self.cell_last).enumerate() {
                     if let (true, Some(c)) = (*a * env > 0.001, last) {
-                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a * env, c.glyph));
+                        let glyph = match self.cell_glyph[idx] {
+                            0 => c.glyph,
+                            g => g,
+                        };
+                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a * env, glyph));
                     }
                 }
             }
@@ -391,8 +411,45 @@ mod tests {
     use super::*;
     use crate::grid::Cell;
 
-    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None };
-    const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5) };
+    const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None, glyph_hold: 0.0 };
+    const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5), glyph_hold: 0.0 };
+
+    /// 3 s video where cell (1,1) flips between '@' and '#' every frame.
+    fn flicker_video() -> VideoGrids {
+        let frames = (0..30)
+            .map(|i| {
+                let mut g = grid_with(&[(1, 1)]);
+                g.cells[11] = Some(Cell { glyph: if i % 2 == 0 { b'@' } else { b'#' }, rgb: [255, 128, 0] });
+                g
+            })
+            .collect();
+        VideoGrids { fps: 10, frames, too_big: false }
+    }
+
+    fn glyphs_seen(t: Timings, steps: usize) -> std::collections::HashSet<u32> {
+        let mut d = Director::new(CW, CH, 10, 5, t, 42);
+        d.set_next(Content::Video(flicker_video()));
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..steps {
+            d.update(0.05);
+            for i in collect(&d) {
+                seen.insert(i.glyph);
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn glyph_hold_locks_letters() {
+        let held = Timings { glyph_hold: 0.5, ..F };
+        assert_eq!(glyphs_seen(held, 9).len(), 1);
+        assert_eq!(glyphs_seen(held, 14).len(), 2);
+    }
+
+    #[test]
+    fn glyph_hold_zero_follows_every_frame() {
+        assert_eq!(glyphs_seen(F, 9).len(), 2);
+    }
 
     fn alphas(d: &Director) -> Vec<f32> {
         collect(d).iter().map(|i| i.color[3]).collect()

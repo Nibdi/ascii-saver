@@ -136,6 +136,7 @@ impl App {
             scatter: self.cfg.scatter_secs,
             hold: self.cfg.hold_secs,
             fade: self.cfg.fade(),
+            glyph_hold: self.cfg.glyph_hold_secs,
         };
         let director = Director::new(
             self.cfg.cell_width as f32,
