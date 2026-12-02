@@ -1,0 +1,287 @@
+//! Video to grid frames via an ffmpeg subprocess, and a background converter
+//! that fills the cache one video at a time at low priority.
+
+use crate::cache::{self, VideoGrids};
+use crate::grid::{letterbox, to_grid, GridParams};
+use image::RgbImage;
+use std::collections::{HashSet, VecDeque};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+
+/// Frames inspected before deciding whether a video is too big.
+const DECIDE_FRAMES: usize = 60;
+
+pub const FFMPEG_MISSING: &str = "ffmpeg not found";
+
+/// Decode up to `max_secs` of `path` at `fps` into box-sized frames with
+/// ffmpeg (low priority, one thread) and convert each to a grid. If any of
+/// the first 60 frames covers more than the limit, every frame is shrunk and
+/// edge-faded.
+pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Result<VideoGrids, String> {
+    let (bw, bh) = (p.box_w, p.box_h);
+    let vf = format!(
+        "fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=decrease,pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black"
+    );
+    let mut child = Command::new("nice")
+        .args(["-n", "19", "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-t"])
+        .arg(format!("{max_secs}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start nice/ffmpeg: {e}"))?;
+
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+
+    let frame_len = (bw * bh * 3) as usize;
+    let mut buf = vec![0u8; frame_len];
+    let mut head: Vec<RgbImage> = Vec::new();
+    let mut frames = Vec::new();
+    let mut too_big: Option<bool> = None;
+    let convert = |img: &RgbImage, big: bool| {
+        if big {
+            to_grid(&letterbox(img, bw, bh, p.too_big_scale), p, true)
+        } else {
+            to_grid(img, p, false)
+        }
+    };
+    loop {
+        if stdout.read_exact(&mut buf).is_err() {
+            break;
+        }
+        let img = RgbImage::from_raw(bw, bh, buf.clone()).expect("frame size");
+        match too_big {
+            Some(big) => frames.push(convert(&img, big)),
+            None => {
+                head.push(img);
+                if head.len() == DECIDE_FRAMES {
+                    let big = head.iter().any(|f| to_grid(f, p, false).coverage() > p.coverage_limit);
+                    frames.extend(head.drain(..).map(|f| convert(&f, big)));
+                    too_big = Some(big);
+                }
+            }
+        }
+    }
+    if too_big.is_none() {
+        let big = head.iter().any(|f| to_grid(f, p, false).coverage() > p.coverage_limit);
+        frames.extend(head.drain(..).map(|f| convert(&f, big)));
+        too_big = Some(big);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err_thread.join().unwrap_or_default();
+    if status.code() == Some(127) {
+        return Err(FFMPEG_MISSING.to_string());
+    }
+    if !status.success() || frames.is_empty() {
+        let msg = err.lines().last().unwrap_or("no frames decoded").to_string();
+        return Err(format!("ffmpeg failed ({status}): {msg}"));
+    }
+    Ok(VideoGrids { fps, frames, too_big: too_big.unwrap_or(false) })
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<PathBuf>,
+    requested: HashSet<PathBuf>,
+    ready: HashSet<PathBuf>,
+    failed: HashSet<PathBuf>,
+    ffmpeg_missing: bool,
+}
+
+/// One background worker converting requested videos into the cache.
+pub struct Converter {
+    shared: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl Converter {
+    pub fn spawn(cache_dir: PathBuf, p: GridParams, max_secs: f32, fps: u32, max_bytes: u64) -> Converter {
+        let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let worker = Arc::clone(&shared);
+        // The worker exits when the Converter (the only other owner) is dropped.
+        std::thread::spawn(move || {
+            let p_hash = cache::params_hash(&p, max_secs, fps);
+            loop {
+                let path = {
+                    let (lock, cv) = &*worker;
+                    let mut st = lock.lock().unwrap();
+                    loop {
+                        if Arc::strong_count(&worker) == 1 {
+                            return;
+                        }
+                        if let Some(p) = st.queue.pop_front() {
+                            break p;
+                        }
+                        st = cv.wait_timeout(st, std::time::Duration::from_millis(500)).unwrap().0;
+                    }
+                };
+                let result = match cache::key_for_file(&path, p_hash) {
+                    Err(e) => Err(e.to_string()),
+                    Ok(key) if cache_dir.join(format!("{key}.vg")).exists() => Ok(()),
+                    Ok(key) => convert_video(&path, &p, max_secs, fps).and_then(|v| {
+                        cache::store(&cache_dir, &key, &v).map_err(|e| e.to_string())?;
+                        cache::evict(&cache_dir, max_bytes);
+                        Ok(())
+                    }),
+                };
+                let mut st = worker.0.lock().unwrap();
+                match result {
+                    Ok(()) => {
+                        st.ready.insert(path);
+                    }
+                    Err(e) if e == FFMPEG_MISSING => {
+                        if !st.ffmpeg_missing {
+                            eprintln!("ffmpeg not found, videos skipped");
+                        }
+                        st.ffmpeg_missing = true;
+                        st.failed.insert(path);
+                    }
+                    Err(e) => {
+                        eprintln!("skipping video {}: {}", path.display(), e);
+                        st.failed.insert(path);
+                    }
+                }
+            }
+        });
+        Converter { shared }
+    }
+
+    /// Queue a video for conversion. Non-blocking; repeats are ignored.
+    pub fn request(&self, path: PathBuf) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap();
+        if st.requested.insert(path.clone()) {
+            st.queue.push_back(path);
+            cv.notify_one();
+        }
+    }
+
+    pub fn is_ready(&self, path: &Path) -> bool {
+        self.shared.0.lock().unwrap().ready.contains(path)
+    }
+
+    pub fn failed(&self, path: &Path) -> bool {
+        let st = self.shared.0.lock().unwrap();
+        st.ffmpeg_missing || st.failed.contains(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_RAMP;
+    use std::process::Command;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    fn params() -> GridParams {
+        GridParams {
+            cols: 40,
+            rows: 20,
+            box_w: 160,
+            box_h: 80,
+            threshold: 0.08,
+            ramp: DEFAULT_RAMP.as_bytes().to_vec(),
+            coverage_limit: 0.60,
+            too_big_scale: 0.85,
+            edge_margin: 0.07,
+            fade_width: 0.12,
+        }
+    }
+
+    /// Generates tests/fixtures/{small,full,fake}.mp4 once per test run.
+    fn fixtures() -> &'static Path {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(|| {
+            let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            std::fs::create_dir_all(&d).unwrap();
+            let run = |args: &str| {
+                let ok = Command::new("ffmpeg")
+                    .args(["-v", "error", "-y"])
+                    .args(args.split(' '))
+                    .status()
+                    .unwrap()
+                    .success();
+                assert!(ok, "ffmpeg fixture failed: {args}");
+            };
+            run(&format!(
+                "-f lavfi -i color=black:s=320x180:d=2 -vf drawbox=x=140:y=70:w=40:h=40:color=white:t=fill -r 30 {}",
+                d.join("small.mp4").display()
+            ));
+            run(&format!("-f lavfi -i color=white:s=320x180:d=1 -r 30 {}", d.join("full.mp4").display()));
+            std::fs::write(d.join("fake.mp4"), "hello").unwrap();
+            d
+        })
+    }
+
+    #[test]
+    fn small_video_converts() {
+        let v = convert_video(&fixtures().join("small.mp4"), &params(), 60.0, 30).unwrap();
+        assert_eq!(v.fps, 30);
+        assert!((55..=65).contains(&v.frames.len()), "frames {}", v.frames.len());
+        assert!(!v.too_big);
+        assert!(v.frames[0].cells[(10 * 40 + 20) as usize].is_some());
+    }
+
+    #[test]
+    fn full_white_video_is_too_big() {
+        let v = convert_video(&fixtures().join("full.mp4"), &params(), 60.0, 30).unwrap();
+        assert!(v.too_big);
+        let g = &v.frames[0];
+        assert!(g.cells[0].is_none());
+        assert!(g.cells[(10 * 40 + 20) as usize].is_some());
+    }
+
+    #[test]
+    fn max_secs_limits_frames() {
+        let v = convert_video(&fixtures().join("small.mp4"), &params(), 1.0, 30).unwrap();
+        assert!((28..=32).contains(&v.frames.len()), "frames {}", v.frames.len());
+    }
+
+    #[test]
+    fn text_file_named_mp4_errs() {
+        assert!(convert_video(&fixtures().join("fake.mp4"), &params(), 60.0, 30).is_err());
+    }
+
+    fn wait_for(f: impl Fn() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(20) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn converter_marks_ready() {
+        let cache = tempfile::tempdir().unwrap();
+        let c = Converter::spawn(cache.path().to_path_buf(), params(), 60.0, 30, 1 << 30);
+        let v = fixtures().join("small.mp4");
+        c.request(v.clone());
+        assert!(wait_for(|| c.is_ready(&v)));
+        let n = std::fs::read_dir(cache.path()).unwrap().flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "vg")).count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn converter_marks_failed() {
+        let cache = tempfile::tempdir().unwrap();
+        let c = Converter::spawn(cache.path().to_path_buf(), params(), 60.0, 30, 1 << 30);
+        let v = fixtures().join("fake.mp4");
+        c.request(v.clone());
+        assert!(wait_for(|| c.failed(&v)));
+        assert!(!c.is_ready(&v));
+    }
+}
