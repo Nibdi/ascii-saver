@@ -55,6 +55,9 @@ struct Host {
     saved: Config,
     prev: Config,
     load_error: Option<String>,
+    monitors: Result<Vec<crate::wl::Monitor>, String>,
+    /// Footer note after Save (COSMIC screen-off change).
+    note: Option<String>,
     egui_ctx: egui::Context,
     gfx: Option<Gfx>,
     preview: Option<Preview>,
@@ -90,6 +93,8 @@ pub fn run(path: PathBuf) {
         saved: cfg.clone(),
         prev: cfg,
         load_error,
+        monitors: crate::wl::list_outputs(),
+        note: None,
         egui_ctx: egui::Context::default(),
         gfx: None,
         preview: None,
@@ -266,6 +271,8 @@ impl Host {
                 }
                 if dirty {
                     ui.colored_label(egui::Color32::from_rgb(230, 180, 60), "unsaved changes");
+                } else if let Some(n) = &self.note {
+                    ui.label(n);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(CREDIT).small().weak());
@@ -301,7 +308,14 @@ impl Host {
                 );
                 ui.add_space(8.0);
             }
-            egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited));
+            let monitors = &self.monitors;
+            let test = egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited, monitors)).inner;
+            if test {
+                match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--saver").spawn()) {
+                    Ok(_) => self.note = Some("Screensaver started: move the mouse or press a key to close it.".into()),
+                    Err(e) => self.note = Some(format!("Could not start the screensaver: {e}")),
+                }
+            }
         });
 
         match action {
@@ -309,6 +323,12 @@ impl Host {
                 Ok(()) => {
                     self.saved = self.edited.clone();
                     self.load_error = None;
+                    let ms = config::normalized(&self.edited).screen_off_ms();
+                    self.note = match crate::screen_off::sync(&crate::screen_off::cosmic_file(), &crate::screen_off::orig_file(), ms) {
+                        Ok(true) => Some(format!("Saved. COSMIC screen-off set to {} min.", ms / 60_000)),
+                        Ok(false) => Some("Saved.".into()),
+                        Err(e) => Some(format!("Saved, but COSMIC screen-off could not be updated: {e}")),
+                    };
                 }
                 Err(e) => self.load_error = Some(format!("could not save: {e}")),
             },

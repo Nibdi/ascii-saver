@@ -1,6 +1,8 @@
 //! The settings controls, each with a one-line explanation.
 
+use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
+use crate::wl::Monitor;
 use egui::{RichText, Slider, Ui};
 use std::path::PathBuf;
 
@@ -32,8 +34,9 @@ fn whole(ui: &mut Ui, label: &str, text: &str, v: &mut u32, range: std::ops::Ran
     help(ui, text);
 }
 
-/// Draw every setting. Edits go straight into `c`.
-pub fn settings(ui: &mut Ui, c: &mut Config) {
+/// Draw every setting. Edits go straight into `c`. Returns true when the
+/// "Test screensaver" button was pressed.
+pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> bool {
     ui.heading("Look");
     ui.label("Characters (thin to dense)");
     ui.text_edit_singleline(&mut c.ramp);
@@ -90,6 +93,9 @@ pub fn settings(ui: &mut Ui, c: &mut Config) {
     percent(ui, "Edge fade", "Too-big items: how far in from the margin the fade reaches. 0 for a hard edge.", &mut c.fade_width, 0.5);
 
     ui.separator();
+    let test = screensaver(ui, c, monitors);
+
+    ui.separator();
     ui.heading("Advanced");
     ui.label(RichText::new("Not shown in the preview, except video frame rate.").small().weak());
     let mut folder = c.folder.to_string_lossy().to_string();
@@ -107,4 +113,111 @@ pub fn settings(ui: &mut Ui, c: &mut Config) {
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos before the oldest are removed.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
+    test
+}
+
+fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> bool {
+    ui.heading("Screensaver");
+    ui.label(RichText::new("Not shown in the preview.").small().weak());
+    slider(ui, "Start after", "Minutes without input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
+    slider(ui, "Blank after", "Minutes the screensaver draws before it goes black and the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
+    ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
+    help(ui, "Closing it then shows the lock screen and needs your password.");
+    ui.checkbox(&mut c.blank_other_outputs, "Black out monitors without the screensaver");
+    help(ui, "Off leaves those monitors showing the desktop.");
+
+    ui.label("Monitors");
+    match monitors {
+        Err(e) => {
+            ui.label(RichText::new(format!("Could not list monitors: {e}")).weak());
+        }
+        Ok(list) => {
+            let connected: Vec<String> = list.iter().map(|m| m.id.clone()).collect();
+            for m in list {
+                ui.horizontal(|ui| {
+                    ui.label(&m.id);
+                    ui.label(RichText::new(format!("{} {}x{}", m.connector, m.width, m.height)).small().weak());
+                });
+                let mut on = c.animates(&m.id);
+                if ui.checkbox(&mut on, "Show screensaver").changed() {
+                    c.saver_outputs = toggle(&c.saver_outputs, &connected, &m.id, on);
+                }
+                ui.add_space(4.0);
+            }
+            let missing: Vec<String> = c
+                .saver_outputs
+                .iter()
+                .filter(|id| !connected.iter().any(|k| k.eq_ignore_ascii_case(id)))
+                .cloned()
+                .collect();
+            for id in missing {
+                ui.label(format!("{id} (not connected)"));
+                let mut on = true;
+                if ui.checkbox(&mut on, "Show screensaver").changed() {
+                    c.saver_outputs = toggle(&c.saver_outputs, &connected, &id, on);
+                }
+                ui.add_space(4.0);
+            }
+        }
+    }
+    help(ui, "Ticked monitors show the screensaver. With every monitor ticked, monitors added later show it too.");
+    let test = ui.button("Test screensaver").clicked();
+    help(ui, "Starts it now. Move the mouse or press a key to close it. Never locks.");
+    test
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(id: &str, conn: &str) -> Monitor {
+        Monitor { id: id.into(), connector: conn.into(), width: 1920, height: 1080 }
+    }
+
+    /// Lay the settings out in a tall virtual screen; return all drawn text.
+    fn draw(c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> (Vec<String>, ()) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            settings(ui, c, monitors);
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for s in out.shapes {
+            collect(&s.shape, &mut texts);
+        }
+        (texts, ())
+    }
+
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn screensaver_section_lists_monitors() {
+        let mut c = Config::default();
+        c.saver_outputs = vec!["Microstep MAG 341C OLED".into(), "Gone Monitor".into()];
+        let mons = Ok(vec![monitor("Microstep MAG 341C OLED", "DP-4"), monitor("PNP(BNQ) BenQ G2450H", "DP-3")]);
+        let (texts, _) = draw(&mut c, &mons);
+        let has = |s: &str| texts.iter().any(|t| t.contains(s));
+        assert!(has("Screensaver"), "{texts:?}");
+        assert!(has("Microstep MAG 341C OLED") && has("PNP(BNQ) BenQ G2450H"));
+        assert!(has("Gone Monitor (not connected)"));
+        assert_eq!(texts.iter().filter(|t| t.as_str() == "Show screensaver").count(), 3);
+        assert!(has("Test screensaver"));
+    }
+
+    #[test]
+    fn listing_error_is_shown() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Err("no Wayland display".into()));
+        assert!(texts.iter().any(|t| t.contains("Could not list monitors: no Wayland display")));
+    }
 }

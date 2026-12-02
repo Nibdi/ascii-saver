@@ -83,6 +83,18 @@ mod tests {
     }
 
     #[test]
+    fn screensaver_keys_are_none() {
+        let new = with(|c| {
+            c.idle_minutes = 10.0;
+            c.saver_minutes = 60.0;
+            c.lock_on_close = false;
+            c.saver_outputs = vec!["X".into()];
+            c.blank_other_outputs = false;
+        });
+        assert_eq!(classify(&Config::default(), &new), Change::None);
+    }
+
+    #[test]
     fn strongest_wins() {
         let new = with(|c| {
             c.bloom_strength = 1.5;
