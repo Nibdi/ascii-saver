@@ -1,17 +1,12 @@
 //! Phase 1 host: a winit window driving the director and renderer.
 
-use crate::anim::{Content, Director, Instance};
-use crate::cache;
-use crate::config::{self, Config};
+use crate::anim::Instance;
+use crate::config::Config;
 use crate::debounce::Debounce;
-use crate::grid::{convert_image, GridParams};
-use crate::media::{self, MediaKind};
+use crate::grid::GridParams;
 use crate::render::atlas::Atlas;
 use crate::render::Renderer;
-use crate::video::Converter;
-use rand::seq::SliceRandom;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use crate::show::Show;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -22,7 +17,6 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
 /// How often the folder is re-checked while nothing is playable.
-const RESCAN: Duration = Duration::from_secs(1);
 
 struct Gfx {
     window: Arc<Window>,
@@ -33,28 +27,14 @@ struct Gfx {
     renderer: Renderer,
 }
 
-/// Everything that depends on the window size.
-struct Stage {
-    params: GridParams,
-    director: Director,
-    converter: Converter,
-}
-
 struct App {
     cfg: Config,
     gfx: Option<Gfx>,
-    stage: Option<Stage>,
+    show: Option<Show>,
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
-    last_item: Option<PathBuf>,
-    /// Shown when nothing is playable; None while something plays.
-    message: Option<String>,
-    last_scan: Option<Instant>,
-    /// Paths already reported, so each problem is logged once per run.
-    reported: HashSet<PathBuf>,
     instances: Vec<Instance>,
-    rng: rand::rngs::ThreadRng,
     first_frame_logged: bool,
     /// Grid rebuilds wait until the window size has settled.
     resize_wait: Debounce,
@@ -66,16 +46,11 @@ pub fn run(cfg: Config) {
     let mut app = App {
         cfg,
         gfx: None,
-        stage: None,
+        show: None,
         start: now,
         last_frame: now,
         next_frame: now,
-        last_item: None,
-        message: None,
-        last_scan: None,
-        reported: HashSet::new(),
         instances: Vec::new(),
-        rng: rand::rng(),
         first_frame_logged: false,
         resize_wait: Debounce::new(Duration::from_millis(500)),
     };
@@ -129,133 +104,7 @@ impl App {
 
     /// (Re)build the size-dependent state: grid, director, converter.
     fn build_stage(&mut self, w: u32, h: u32) {
-        let params = GridParams::from_config(&self.cfg, w, h);
-        eprintln!("window {w}x{h}: grid {}x{}", params.cols, params.rows);
-        let timings = self.cfg.timings();
-        let director = Director::new(
-            self.cfg.cell_width as f32,
-            self.cfg.cell_height as f32,
-            params.cols,
-            params.rows,
-            timings,
-            rand::random(),
-        );
-        let converter = Converter::spawn(
-            config::cache_dir(),
-            params.clone(),
-            self.cfg.max_video_secs,
-            self.cfg.video_fps,
-            self.cfg.cache_max_mb * 1024 * 1024,
-        );
-        self.stage = Some(Stage { params, director, converter });
-        self.last_scan = None;
-    }
-
-    /// Pick and load the next playable item, or set the waiting message.
-    fn pick_next(&mut self) {
-        if self.message.is_some() && self.last_scan.is_some_and(|t| t.elapsed() < RESCAN) {
-            return;
-        }
-        self.last_scan = Some(Instant::now());
-        let Some(stage) = self.stage.as_mut() else { return };
-        let items = media::scan(&self.cfg.folder);
-        let videos: Vec<&media::MediaItem> = items.iter().filter(|i| i.kind == MediaKind::Video).collect();
-        for v in &videos {
-            stage.converter.request(v.path.clone());
-        }
-        let mut playable: Vec<&media::MediaItem> = items
-            .iter()
-            .filter(|i| match i.kind {
-                MediaKind::Image => !self.reported.contains(&i.path),
-                MediaKind::Video => stage.converter.is_ready(&i.path),
-            })
-            .collect();
-        playable.shuffle(&mut self.rng);
-        if playable.len() >= 2 {
-            if let Some(last) = &self.last_item {
-                playable.retain(|i| &i.path != last);
-            }
-        }
-
-        let p_hash = cache::params_hash(&stage.params, self.cfg.max_video_secs, self.cfg.video_fps);
-        for item in playable {
-            let content = match item.kind {
-                MediaKind::Image => match media::load_image(&item.path) {
-                    Ok(img) => {
-                        let (grid, too_big) = convert_image(&img, &stage.params);
-                        if too_big && self.reported.insert(item.path.with_extension("too-big")) {
-                            eprintln!("too big, scaled with edge fade: {}", item.path.display());
-                        }
-                        if grid.is_empty() {
-                            if self.reported.insert(item.path.clone()) {
-                                eprintln!("skipping {}: nothing above the brightness threshold", item.path.display());
-                            }
-                            continue;
-                        }
-                        Content::Still(grid)
-                    }
-                    Err(e) => {
-                        if self.reported.insert(item.path.clone()) {
-                            eprintln!("skipping image {}: {}", item.path.display(), e);
-                        }
-                        continue;
-                    }
-                },
-                MediaKind::Video => {
-                    let loaded = cache::key_for_file(&item.path, p_hash)
-                        .ok()
-                        .and_then(|k| cache::load(&config::cache_dir(), &k));
-                    match loaded {
-                        Some(v) => {
-                            if v.too_big && self.reported.insert(item.path.with_extension("too-big")) {
-                                eprintln!("too big, scaled with edge fade: {}", item.path.display());
-                            }
-                            if v.zoomed && self.reported.insert(item.path.with_extension("zoomed")) {
-                                eprintln!("zoomed to fill: {}", item.path.display());
-                            }
-                            Content::Video(v)
-                        }
-                        None => {
-                            // Cache entry gone (evicted or corrupt): convert again.
-                            stage.converter.invalidate(&item.path);
-                            continue;
-                        }
-                    }
-                }
-            };
-            stage.director.set_next(content);
-            if !stage.director.wants_next() {
-                self.last_item = Some(item.path.clone());
-                self.message = None;
-                return;
-            }
-        }
-
-        let pending = videos
-            .iter()
-            .filter(|v| !stage.converter.is_ready(&v.path) && !stage.converter.failed(&v.path))
-            .count();
-        self.message = Some(if pending > 0 {
-            format!("preparing videos: {} of {} ready", videos.len() - pending, videos.len())
-        } else {
-            format!("drop pictures or videos in {}", self.cfg.folder.display())
-        });
-    }
-
-    fn push_message(&mut self) {
-        let (Some(msg), Some(stage)) = (&self.message, &self.stage) else { return };
-        let (cols, rows) = (stage.params.cols as usize, stage.params.rows);
-        let text: Vec<u8> = msg.bytes().take(cols).collect();
-        let col0 = (cols - text.len()) / 2;
-        let y = (rows / 2) as f32 * self.cfg.cell_height as f32;
-        for (i, ch) in text.into_iter().enumerate() {
-            self.instances.push(Instance {
-                pos: [(col0 + i) as f32 * self.cfg.cell_width as f32, y],
-                color: [0.55, 0.55, 0.55, 1.0],
-                glyph: ch as u32,
-                _pad: [0; 3],
-            });
-        }
+        self.show = Some(Show::new(&self.cfg, w, h, true));
     }
 
     fn frame(&mut self) {
@@ -263,30 +112,16 @@ impl App {
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
         if let Some((w, h)) = self.resize_wait.poll(now) {
-            let same = self.stage.as_ref().is_some_and(|s| GridParams::from_config(&self.cfg, w, h) == s.params);
+            let same = self.show.as_ref().is_some_and(|s| GridParams::from_config(&self.cfg, w, h) == *s.params());
             if !same {
                 self.build_stage(w, h);
             }
         }
-        if self.stage.as_ref().is_some_and(|s| s.director.wants_next()) {
-            self.pick_next();
-        }
-        let Some(stage) = self.stage.as_mut() else { return };
-        stage.director.update(dt);
+        let Some(show) = self.show.as_mut() else { return };
         self.instances.clear();
-        stage.director.instances(&mut self.instances);
-        self.push_message();
-
-        let Some(stage) = self.stage.as_ref() else { return };
-        let Some(gfx) = self.gfx.as_mut() else { return };
-        // Centre the grid in the window, then add the slow OLED drift.
         let t = (now - self.start).as_secs_f32();
-        let used_w = (stage.params.cols * self.cfg.cell_width) as f32;
-        let used_h = (stage.params.rows * self.cfg.cell_height) as f32;
-        let offset = [
-            (gfx.config.width as f32 - used_w) / 2.0 + self.cfg.drift_px * (t / 170.0).sin(),
-            (gfx.config.height as f32 - used_h) / 2.0 + self.cfg.drift_px * (t / 230.0).sin(),
-        ];
+        let offset = show.frame(&self.cfg, dt, t, &mut self.instances);
+        let Some(gfx) = self.gfx.as_mut() else { return };
         let frame = match gfx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             _ => {
@@ -344,8 +179,8 @@ impl ApplicationHandler for App {
                         }
                     }
                     Key::Named(NamedKey::Space) => {
-                        if let Some(stage) = self.stage.as_mut() {
-                            stage.director.skip();
+                        if let Some(show) = self.show.as_mut() {
+                            show.skip();
                         }
                     }
                     _ => {}

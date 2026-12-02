@@ -11,6 +11,7 @@ mod render;
 mod saver;
 mod screen_off;
 mod settings;
+mod show;
 mod video;
 
 fn main() {

@@ -1,0 +1,250 @@
+//! Playback shared by the window and the screensaver: picks items from the
+//! media folder, feeds the director, and lays the grid out on a w x h target.
+
+use crate::anim::{Content, Director, Instance};
+use crate::cache;
+use crate::config::{self, Config};
+use crate::grid::{convert_image, GridParams};
+use crate::media::{self, MediaKind};
+use crate::video::Converter;
+use rand::seq::SliceRandom;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const RESCAN: Duration = Duration::from_secs(1);
+
+/// Everything that depends on the target size.
+struct Stage {
+    params: GridParams,
+    director: Director,
+    converter: Converter,
+}
+
+pub struct Show {
+    stage: Stage,
+    width: u32,
+    height: u32,
+    /// Show the "preparing" / "drop pictures" text (window only).
+    messages: bool,
+    last_item: Option<PathBuf>,
+    /// Shown when nothing is playable; None while something plays.
+    message: Option<String>,
+    last_scan: Option<Instant>,
+    /// Paths already reported, so each problem is logged once per run.
+    reported: HashSet<PathBuf>,
+    rng: rand::rngs::ThreadRng,
+}
+
+impl Show {
+    pub fn new(cfg: &Config, w: u32, h: u32, messages: bool) -> Show {
+        let params = GridParams::from_config(cfg, w, h);
+        eprintln!("target {w}x{h}: grid {}x{}", params.cols, params.rows);
+        let director = Director::new(
+            cfg.cell_width as f32,
+            cfg.cell_height as f32,
+            params.cols,
+            params.rows,
+            cfg.timings(),
+            rand::random(),
+        );
+        let converter = Converter::spawn(
+            config::cache_dir(),
+            params.clone(),
+            cfg.max_video_secs,
+            cfg.video_fps,
+            cfg.cache_max_mb * 1024 * 1024,
+        );
+        Show {
+            stage: Stage { params, director, converter },
+            width: w,
+            height: h,
+            messages,
+            last_item: None,
+            message: None,
+            last_scan: None,
+            reported: HashSet::new(),
+            rng: rand::rng(),
+        }
+    }
+
+    pub fn params(&self) -> &GridParams {
+        &self.stage.params
+    }
+
+    /// Skip to the next item (window's Space key).
+    pub fn skip(&mut self) {
+        self.stage.director.skip();
+    }
+
+    /// Advance by `dt`, fill `out`, and return the draw offset (centring plus drift).
+    pub fn frame(&mut self, cfg: &Config, dt: f32, t: f32, out: &mut Vec<Instance>) -> [f32; 2] {
+        if self.stage.director.wants_next() {
+            self.pick_next(cfg);
+        }
+        self.stage.director.update(dt);
+        self.stage.director.instances(out);
+        if self.messages {
+            self.push_message(cfg, out);
+        }
+        let used_w = (self.stage.params.cols * cfg.cell_width) as f32;
+        let used_h = (self.stage.params.rows * cfg.cell_height) as f32;
+        [
+            (self.width as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
+            (self.height as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
+        ]
+    }
+
+    /// Pick and load the next playable item, or set the waiting message.
+    fn pick_next(&mut self, cfg: &Config) {
+        if self.message.is_some() && self.last_scan.is_some_and(|t| t.elapsed() < RESCAN) {
+            return;
+        }
+        self.last_scan = Some(Instant::now());
+        let stage = &mut self.stage;
+        let items = media::scan(&cfg.folder);
+        let videos: Vec<&media::MediaItem> = items.iter().filter(|i| i.kind == MediaKind::Video).collect();
+        for v in &videos {
+            stage.converter.request(v.path.clone());
+        }
+        let mut playable: Vec<&media::MediaItem> = items
+            .iter()
+            .filter(|i| match i.kind {
+                MediaKind::Image => !self.reported.contains(&i.path),
+                MediaKind::Video => stage.converter.is_ready(&i.path),
+            })
+            .collect();
+        playable.shuffle(&mut self.rng);
+        if playable.len() >= 2 {
+            if let Some(last) = &self.last_item {
+                playable.retain(|i| &i.path != last);
+            }
+        }
+
+        let p_hash = cache::params_hash(&stage.params, cfg.max_video_secs, cfg.video_fps);
+        for item in playable {
+            let content = match item.kind {
+                MediaKind::Image => match media::load_image(&item.path) {
+                    Ok(img) => {
+                        let (grid, too_big) = convert_image(&img, &stage.params);
+                        if too_big && self.reported.insert(item.path.with_extension("too-big")) {
+                            eprintln!("too big, scaled with edge fade: {}", item.path.display());
+                        }
+                        if grid.is_empty() {
+                            if self.reported.insert(item.path.clone()) {
+                                eprintln!("skipping {}: nothing above the brightness threshold", item.path.display());
+                            }
+                            continue;
+                        }
+                        Content::Still(grid)
+                    }
+                    Err(e) => {
+                        if self.reported.insert(item.path.clone()) {
+                            eprintln!("skipping image {}: {}", item.path.display(), e);
+                        }
+                        continue;
+                    }
+                },
+                MediaKind::Video => {
+                    let loaded = cache::key_for_file(&item.path, p_hash)
+                        .ok()
+                        .and_then(|k| cache::load(&config::cache_dir(), &k));
+                    match loaded {
+                        Some(v) => {
+                            if v.too_big && self.reported.insert(item.path.with_extension("too-big")) {
+                                eprintln!("too big, scaled with edge fade: {}", item.path.display());
+                            }
+                            if v.zoomed && self.reported.insert(item.path.with_extension("zoomed")) {
+                                eprintln!("zoomed to fill: {}", item.path.display());
+                            }
+                            Content::Video(v)
+                        }
+                        None => {
+                            // Cache entry gone (evicted or corrupt): convert again.
+                            stage.converter.invalidate(&item.path);
+                            continue;
+                        }
+                    }
+                }
+            };
+            stage.director.set_next(content);
+            if !stage.director.wants_next() {
+                self.last_item = Some(item.path.clone());
+                self.message = None;
+                return;
+            }
+        }
+
+        let pending = videos
+            .iter()
+            .filter(|v| !stage.converter.is_ready(&v.path) && !stage.converter.failed(&v.path))
+            .count();
+        self.message = Some(if pending > 0 {
+            format!("preparing videos: {} of {} ready", videos.len() - pending, videos.len())
+        } else {
+            format!("drop pictures or videos in {}", cfg.folder.display())
+        });
+    }
+
+    fn push_message(&self, cfg: &Config, out: &mut Vec<Instance>) {
+        let (Some(msg), stage) = (&self.message, &self.stage) else { return };
+        let (cols, rows) = (stage.params.cols as usize, stage.params.rows);
+        let text: Vec<u8> = msg.bytes().take(cols).collect();
+        let col0 = (cols - text.len()) / 2;
+        let y = (rows / 2) as f32 * cfg.cell_height as f32;
+        for (i, ch) in text.into_iter().enumerate() {
+            out.push(Instance {
+                pos: [(col0 + i) as f32 * cfg.cell_width as f32, y],
+                color: [0.55, 0.55, 0.55, 1.0],
+                glyph: ch as u32,
+                _pad: [0; 3],
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_for(dir: &std::path::Path) -> Config {
+        let mut c = Config::default();
+        c.folder = dir.to_path_buf();
+        c.fade_secs = 0.2;
+        c
+    }
+
+    fn run(show: &mut Show, cfg: &Config, frames: usize) -> Vec<Instance> {
+        let mut out = Vec::new();
+        for i in 0..frames {
+            out.clear();
+            show.frame(cfg, 0.25, i as f32 * 0.25, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn no_message_when_disabled() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(d.path());
+        let mut s = Show::new(&cfg, 640, 400, false);
+        assert!(run(&mut s, &cfg, 3).is_empty());
+    }
+
+    #[test]
+    fn message_when_enabled() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(d.path());
+        let mut s = Show::new(&cfg, 640, 400, true);
+        assert!(!run(&mut s, &cfg, 3).is_empty());
+    }
+
+    #[test]
+    fn plays_an_image() {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])).save(d.path().join("w.png")).unwrap();
+        let cfg = cfg_for(d.path());
+        let mut s = Show::new(&cfg, 640, 400, false);
+        assert!(!run(&mut s, &cfg, 4).is_empty());
+    }
+}
