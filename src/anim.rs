@@ -165,6 +165,7 @@ impl Director {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn phase(&self) -> Phase {
         self.phase
     }

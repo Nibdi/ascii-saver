@@ -1,4 +1,5 @@
 mod anim;
+mod app;
 mod cache;
 mod config;
 mod grid;
@@ -6,4 +7,7 @@ mod media;
 mod render;
 mod video;
 
-fn main() {}
+fn main() {
+    let cfg = config::load_or_create(&config::default_config_path());
+    app::run(cfg);
+}
