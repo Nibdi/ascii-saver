@@ -37,9 +37,29 @@ pub struct Config {
     pub zoom_fill: String,
     /// Auto zoom when this share of a side edge is covered by content.
     pub zoom_edge: f32,
+    /// Minutes without input before the screensaver starts.
+    pub idle_minutes: f32,
+    /// Minutes the screensaver draws before it goes black.
+    pub saver_minutes: f32,
+    /// Lock the session when the screensaver closes.
+    pub lock_on_close: bool,
+    /// Monitor ids ("make model") that show the animation; empty = all.
+    pub saver_outputs: Vec<String>,
+    /// Monitors without the animation show black.
+    pub blank_other_outputs: bool,
 }
 
 impl Config {
+    /// Whether the monitor with this id shows the animation.
+    pub fn animates(&self, id: &str) -> bool {
+        self.saver_outputs.is_empty() || self.saver_outputs.iter().any(|o| o.eq_ignore_ascii_case(id))
+    }
+
+    /// COSMIC screen-off time that leaves the screensaver its full run, in ms.
+    pub fn screen_off_ms(&self) -> u64 {
+        ((self.idle_minutes + self.saver_minutes) * 60_000.0).round() as u64
+    }
+
     /// Animation timings for the director.
     pub fn timings(&self) -> crate::anim::Timings {
         crate::anim::Timings {
@@ -89,6 +109,11 @@ impl Default for Config {
             glyph_hold_jitter: 0.25,
             zoom_fill: "auto".to_string(),
             zoom_edge: 0.25,
+            idle_minutes: 5.0,
+            saver_minutes: 30.0,
+            lock_on_close: true,
+            saver_outputs: Vec::new(),
+            blank_other_outputs: true,
         }
     }
 }
@@ -119,6 +144,8 @@ fn normalize(mut c: Config) -> Config {
     c.cell_height = c.cell_height.max(1);
     c.fps_cap = c.fps_cap.max(1);
     c.video_fps = c.video_fps.max(1);
+    c.idle_minutes = c.idle_minutes.clamp(1.0, 600.0);
+    c.saver_minutes = c.saver_minutes.clamp(1.0, 600.0);
     c
 }
 
@@ -189,6 +216,41 @@ pub fn cache_dir() -> PathBuf {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn new_keys_default() {
+        let c = Config::default();
+        assert_eq!((c.idle_minutes, c.saver_minutes), (5.0, 30.0));
+        assert!(c.lock_on_close && c.blank_other_outputs && c.saver_outputs.is_empty());
+    }
+
+    #[test]
+    fn animates_all_when_empty() {
+        assert!(Config::default().animates("PNP(BNQ) BenQ G2450H"));
+    }
+
+    #[test]
+    fn animates_only_listed() {
+        let mut c = Config::default();
+        c.saver_outputs = vec!["Microstep MAG 341C OLED".into()];
+        assert!(c.animates("microstep mag 341c oled"));
+        assert!(!c.animates("PNP(BNQ) BenQ G2450H"));
+    }
+
+    #[test]
+    fn screen_off_is_sum() {
+        assert_eq!(Config::default().screen_off_ms(), 2_100_000);
+    }
+
+    #[test]
+    fn old_config_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.toml");
+        fs::write(&p, "threshold = 0.1\nzoom_fill = \"off\"\n").unwrap();
+        let c = load_raw(&p).unwrap();
+        assert_eq!(c.idle_minutes, 5.0);
+        assert!(c.lock_on_close);
+    }
 
     #[test]
     fn missing_file_creates_defaults() {
