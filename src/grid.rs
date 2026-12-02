@@ -282,6 +282,16 @@ mod tests {
     }
 
     #[test]
+    fn zero_margin_and_fade_leave_edges_drawn() {
+        let mut p = params();
+        p.edge_margin = 0.0;
+        p.fade_width = 0.0;
+        let g = to_grid(&RgbImage::from_pixel(160, 80, Rgb([255, 255, 255])), &p, true);
+        assert_eq!(cell(&g, 0, 0).unwrap().glyph, b'@');
+        assert_eq!(g.coverage(), 1.0);
+    }
+
+    #[test]
     fn small_item_not_too_big() {
         let (_, too_big) = convert_image(&centre_square([255, 255, 255]), &params());
         assert!(!too_big);

@@ -80,10 +80,12 @@ fn expand_tilde(p: &Path) -> PathBuf {
     }
 }
 
-/// Fix up values after loading: expand `~`, clamp the edge margin, guard the ramp.
+/// Fix up values after loading: expand `~`, clamp margin and fade, guard the ramp.
 fn normalize(mut c: Config) -> Config {
     c.folder = expand_tilde(&c.folder);
-    c.edge_margin = c.edge_margin.clamp(0.05, 0.10);
+    // 0 = no margin; above 0.4 nothing would be left on screen.
+    c.edge_margin = c.edge_margin.clamp(0.0, 0.4);
+    c.fade_width = c.fade_width.max(0.0);
     if c.ramp.chars().count() < 2 || !c.ramp.is_ascii() {
         c.ramp = DEFAULT_RAMP.to_string();
     }
@@ -166,13 +168,15 @@ mod tests {
     }
 
     #[test]
-    fn edge_margin_is_clamped() {
+    fn edge_margin_and_fade_allow_zero() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
-        fs::write(&p, "edge_margin = 0.5\n").unwrap();
-        assert_eq!(load_or_create(&p).edge_margin, 0.10);
-        fs::write(&p, "edge_margin = 0.0\n").unwrap();
-        assert_eq!(load_or_create(&p).edge_margin, 0.05);
+        fs::write(&p, "edge_margin = 0.0\nfade_width = 0.0\n").unwrap();
+        let c = load_or_create(&p);
+        assert_eq!((c.edge_margin, c.fade_width), (0.0, 0.0));
+        fs::write(&p, "edge_margin = 0.9\nfade_width = -1.0\n").unwrap();
+        let c = load_or_create(&p);
+        assert_eq!((c.edge_margin, c.fade_width), (0.4, 0.0));
     }
 
     #[test]
