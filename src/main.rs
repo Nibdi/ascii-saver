@@ -3,6 +3,7 @@ mod app;
 mod cache;
 mod config;
 mod debounce;
+mod example;
 mod grid;
 mod media;
 mod render;
