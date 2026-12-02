@@ -1,0 +1,83 @@
+//! When input should close the screensaver.
+
+use std::time::{Duration, Instant};
+
+/// Input this soon after start is ignored (surfaces get enter events on mapping).
+const GRACE: Duration = Duration::from_millis(500);
+/// Pointer movement smaller than this (in px) does not count.
+const MOVE_PX: f64 = 10.0;
+
+pub struct Dismiss {
+    start: Instant,
+    anchor: Option<(f64, f64)>,
+}
+
+impl Dismiss {
+    pub fn new(start: Instant) -> Dismiss {
+        Dismiss { start, anchor: None }
+    }
+
+    fn settled(&self, now: Instant) -> bool {
+        now.duration_since(self.start) >= GRACE
+    }
+
+    /// Pointer position (surface coordinates). True when it moved far enough.
+    pub fn pointer(&mut self, now: Instant, x: f64, y: f64) -> bool {
+        if !self.settled(now) {
+            return false;
+        }
+        match self.anchor {
+            None => {
+                self.anchor = Some((x, y));
+                false
+            }
+            Some((ax, ay)) => ((x - ax).powi(2) + (y - ay).powi(2)).sqrt() > MOVE_PX,
+        }
+    }
+
+    /// A key, button or scroll. True after the grace period.
+    pub fn press(&mut self, now: Instant) -> bool {
+        self.settled(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(t: Instant, ms: u64) -> Instant {
+        t + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn grace_ignores_early_input() {
+        let t = Instant::now();
+        let mut d = Dismiss::new(t);
+        assert!(!d.press(at(t, 100)));
+        assert!(!d.pointer(at(t, 100), 0.0, 0.0));
+        assert!(!d.pointer(at(t, 200), 500.0, 500.0));
+    }
+
+    #[test]
+    fn small_moves_ignored() {
+        let t = Instant::now();
+        let mut d = Dismiss::new(t);
+        assert!(!d.pointer(at(t, 600), 100.0, 100.0));
+        assert!(!d.pointer(at(t, 700), 106.0, 106.0));
+    }
+
+    #[test]
+    fn big_move_dismisses() {
+        let t = Instant::now();
+        let mut d = Dismiss::new(t);
+        d.pointer(at(t, 600), 100.0, 100.0);
+        assert!(d.pointer(at(t, 700), 112.0, 100.0));
+    }
+
+    #[test]
+    fn key_after_grace_dismisses() {
+        let t = Instant::now();
+        let mut d = Dismiss::new(t);
+        assert!(d.press(at(t, 600)));
+    }
+}

@@ -2,6 +2,7 @@
 
 mod host;
 pub mod model;
+pub mod outputs;
 pub mod preparer;
 mod ui;
 

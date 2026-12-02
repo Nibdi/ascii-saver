@@ -8,6 +8,7 @@ mod example;
 mod grid;
 mod media;
 mod render;
+mod saver;
 mod screen_off;
 mod settings;
 mod video;
