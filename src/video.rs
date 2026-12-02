@@ -2,7 +2,7 @@
 //! that fills the cache one video at a time at low priority.
 
 use crate::cache::{self, VideoGrids};
-use crate::grid::{letterbox, to_grid, GridParams};
+use crate::grid::{letterbox, to_grid, GridParams, Zoom};
 use image::RgbImage;
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -21,27 +21,14 @@ pub const FFMPEG_MISSING: &str = "ffmpeg not found";
 /// edge-faded.
 pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Result<VideoGrids, String> {
     let (bw, bh) = (p.box_w, p.box_h);
-    let vf = format!(
-        "fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=decrease,pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black"
-    );
-    let mut child = Command::new("nice")
-        .args(["-n", "19", "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-t"])
-        .arg(format!("{max_secs}"))
-        .arg("-i")
-        .arg(path)
-        .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not start nice/ffmpeg: {e}"))?;
-
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let err_thread = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stderr.read_to_string(&mut s);
-        s
-    });
+    let zoomed = decide_zoom(path, p, fps)?;
+    let vf = if zoomed {
+        format!("fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh}")
+    } else {
+        format!("fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=decrease,pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black")
+    };
+    let (mut child, mut stdout, err_thread) =
+        spawn_ffmpeg(path, max_secs, &vf, &["-f", "rawvideo", "-pix_fmt", "rgb24"])?;
 
     let frame_len = (bw * bh * 3) as usize;
     let mut buf = vec![0u8; frame_len];
@@ -91,7 +78,119 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
         return Err("nothing above the brightness threshold in any frame".to_string());
     };
     frames.drain(..first);
-    Ok(VideoGrids { fps, frames, too_big: too_big.unwrap_or(false) })
+    Ok(VideoGrids { fps, frames, too_big: too_big.unwrap_or(false), zoomed })
+}
+
+/// Average over frames of the larger share of pixel rows whose outer strip
+/// (left or right, `strip` px wide) is at least `threshold` bright.
+pub fn edge_share(frames: &[RgbImage], strip: u32, threshold: f32) -> f32 {
+    if frames.is_empty() {
+        return 0.0;
+    }
+    let lum = |px: &image::Rgb<u8>| {
+        (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32) / 255.0
+    };
+    let mut total = 0.0;
+    for f in frames {
+        let (w, h) = (f.width(), f.height());
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let s = strip.clamp(1, w);
+        let (mut left, mut right) = (0u32, 0u32);
+        for y in 0..h {
+            let l: f32 = (0..s).map(|x| lum(f.get_pixel(x, y))).sum::<f32>() / s as f32;
+            let r: f32 = (w - s..w).map(|x| lum(f.get_pixel(x, y))).sum::<f32>() / s as f32;
+            left += (l >= threshold) as u32;
+            right += (r >= threshold) as u32;
+        }
+        total += left.max(right) as f32 / h as f32;
+    }
+    total / frames.len() as f32
+}
+
+/// Frames sampled to decide the zoom.
+const PROBE_FRAMES: u32 = 60;
+
+type Ffmpeg = (std::process::Child, std::process::ChildStdout, std::thread::JoinHandle<String>);
+
+/// Start `nice -n 19 ffmpeg` decoding up to `max_secs` of `path` through `vf`
+/// to stdout with the given output format args. Stderr is drained on a thread.
+fn spawn_ffmpeg(path: &Path, max_secs: f32, vf: &str, out: &[&str]) -> Result<Ffmpeg, String> {
+    let mut child = Command::new("nice")
+        .args(["-n", "19", "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-t"])
+        .arg(format!("{max_secs}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-an", "-vf", vf])
+        .args(out)
+        .arg("-")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start nice/ffmpeg: {e}"))?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let err_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    Ok((child, stdout, err_thread))
+}
+
+/// Read one binary PPM (P6, maxval 255) from `r`; None at end of stream.
+fn read_ppm(r: &mut impl Read) -> Option<RgbImage> {
+    let mut fields = Vec::new();
+    let mut tok = Vec::new();
+    let mut byte = [0u8; 1];
+    while fields.len() < 4 {
+        r.read_exact(&mut byte).ok()?;
+        if byte[0].is_ascii_whitespace() {
+            if !tok.is_empty() {
+                fields.push(String::from_utf8(std::mem::take(&mut tok)).ok()?);
+            }
+        } else {
+            tok.push(byte[0]);
+        }
+    }
+    let (w, h): (u32, u32) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
+    let mut data = vec![0u8; (w * h * 3) as usize];
+    r.read_exact(&mut data).ok()?;
+    RgbImage::from_raw(w, h, data)
+}
+
+/// Whether to zoom this video to fill the box width.
+fn decide_zoom(path: &Path, p: &GridParams, fps: u32) -> Result<bool, String> {
+    match p.zoom {
+        Zoom::Off => return Ok(false),
+        Zoom::Always => return Ok(true),
+        Zoom::Auto => {}
+    }
+    let (bw, bh) = (p.box_w, p.box_h);
+    let vf = format!("fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=decrease");
+    let frames_arg = PROBE_FRAMES.to_string();
+    let (mut child, mut stdout, err_thread) =
+        spawn_ffmpeg(path, 60.0, &vf, &["-frames:v", &frames_arg, "-f", "image2pipe", "-c:v", "ppm"])?;
+    let mut frames = Vec::new();
+    while let Some(f) = read_ppm(&mut stdout) {
+        frames.push(f);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err_thread.join().unwrap_or_default();
+    if status.code() == Some(127) {
+        return Err(FFMPEG_MISSING.to_string());
+    }
+    let Some(first) = frames.first() else {
+        let msg = err.lines().last().unwrap_or("no frames decoded").to_string();
+        return Err(format!("ffmpeg failed ({status}): {msg}"));
+    };
+    // Only videos narrower than the screen have side bars to remove.
+    if first.width() as f32 >= bw as f32 * 0.95 {
+        return Ok(false);
+    }
+    let strip = (bw / p.cols.max(1)).max(1);
+    Ok(edge_share(&frames, strip, p.threshold) > p.zoom_edge)
 }
 
 #[derive(Default)]
@@ -211,6 +310,8 @@ mod tests {
             too_big_scale: 0.85,
             edge_margin: 0.07,
             fade_width: 0.12,
+            zoom: Zoom::Off,
+            zoom_edge: 0.25,
         }
     }
 
@@ -239,9 +340,59 @@ mod tests {
                 d.join("fadein.mp4").display()
             ));
             run(&format!("-f lavfi -i color=black:s=320x180:d=1 -r 30 {}", d.join("black.mp4").display()));
+            run(&format!(
+                "-f lavfi -i color=black:s=320x180:d=1 -vf drawbox=x=0:y=0:w=24:h=180:color=white:t=fill -r 30 {}",
+                d.join("edge.mp4").display()
+            ));
             std::fs::write(d.join("fake.mp4"), "hello").unwrap();
             d
         })
+    }
+
+    fn with_zoom(z: Zoom) -> GridParams {
+        GridParams { zoom: z, ..params() }
+    }
+
+    /// Leftmost occupied column over a grid.
+    fn min_col(g: &crate::grid::Grid) -> u32 {
+        (0..g.cells.len()).filter(|&i| g.cells[i].is_some()).map(|i| i as u32 % g.cols).min().unwrap()
+    }
+
+    #[test]
+    fn edge_share_measures_side_contact() {
+        let bar = RgbImage::from_fn(100, 50, |x, _| image::Rgb(if x < 5 { [255; 3] } else { [0; 3] }));
+        let blob = RgbImage::from_fn(100, 50, |x, y| {
+            image::Rgb(if (40..60).contains(&x) && (20..30).contains(&y) { [255; 3] } else { [0; 3] })
+        });
+        assert!(edge_share(&[bar.clone()], 4, 0.08) > 0.99);
+        assert_eq!(edge_share(&[blob], 4, 0.08), 0.0);
+        assert_eq!(edge_share(&[], 4, 0.08), 0.0);
+    }
+
+    #[test]
+    fn auto_zoom_fills_when_content_hits_side() {
+        let v = convert_video(&fixtures().join("edge.mp4"), &with_zoom(Zoom::Auto), 60.0, 30).unwrap();
+        assert!(v.zoomed);
+        assert_eq!(min_col(&v.frames[0]), 0);
+    }
+
+    #[test]
+    fn auto_zoom_leaves_centred_content() {
+        let v = convert_video(&fixtures().join("small.mp4"), &with_zoom(Zoom::Auto), 60.0, 30).unwrap();
+        assert!(!v.zoomed);
+    }
+
+    #[test]
+    fn always_zoom_fills() {
+        let v = convert_video(&fixtures().join("small.mp4"), &with_zoom(Zoom::Always), 60.0, 30).unwrap();
+        assert!(v.zoomed);
+    }
+
+    #[test]
+    fn zoom_off_keeps_side_bars() {
+        let v = convert_video(&fixtures().join("edge.mp4"), &with_zoom(Zoom::Off), 60.0, 30).unwrap();
+        assert!(!v.zoomed);
+        assert!(min_col(&v.frames[0]) >= 2);
     }
 
     #[test]

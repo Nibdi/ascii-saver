@@ -437,7 +437,7 @@ mod tests {
                 g
             })
             .collect();
-        VideoGrids { fps: 10, frames, too_big: false }
+        VideoGrids { fps: 10, frames, too_big: false, zoomed: false }
     }
 
     fn glyphs_seen(t: Timings, steps: usize) -> std::collections::HashSet<u32> {
@@ -470,7 +470,7 @@ mod tests {
             })
             .collect();
         let mut d = Director::new(CW, CH, 10, 5, t, 7);
-        d.set_next(Content::Video(VideoGrids { fps: 40, frames, too_big: false }));
+        d.set_next(Content::Video(VideoGrids { fps: 40, frames, too_big: false, zoomed: false }));
         let mut first = vec![None; 50];
         let mut now = 0.0;
         for _ in 0..100 {
@@ -543,7 +543,7 @@ mod tests {
         // 2 s video: frames 0..9 = a, 10..19 = b
         let mut frames = vec![a; 10];
         frames.extend(vec![b; 10]);
-        let v = VideoGrids { fps: 10, frames, too_big: false };
+        let v = VideoGrids { fps: 10, frames, too_big: false, zoomed: false };
         let mut d = Director::new(CW, CH, 10, 5, F, 42);
         d.set_next(Content::Video(v));
         d.update(0.1);
@@ -639,7 +639,7 @@ mod tests {
     fn video_plays_frames_by_time() {
         let a = grid_with(&[(1, 1), (2, 2)]);
         let b = grid_with(&[(5, 3), (6, 4), (7, 4)]);
-        let v = VideoGrids { fps: 10, frames: vec![a.clone(), a, b.clone(), b], too_big: false };
+        let v = VideoGrids { fps: 10, frames: vec![a.clone(), a, b.clone(), b], too_big: false, zoomed: false };
         let mut d = director();
         d.set_next(Content::Video(v));
         d.update(T.assemble + 0.01);

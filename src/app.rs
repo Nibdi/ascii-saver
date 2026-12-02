@@ -217,6 +217,9 @@ impl App {
                             if v.too_big && self.reported.insert(item.path.with_extension("too-big")) {
                                 eprintln!("too big, scaled with edge fade: {}", item.path.display());
                             }
+                            if v.zoomed && self.reported.insert(item.path.with_extension("zoomed")) {
+                                eprintln!("zoomed to fill: {}", item.path.display());
+                            }
                             Content::Video(v)
                         }
                         None => {

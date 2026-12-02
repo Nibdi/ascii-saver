@@ -34,6 +34,17 @@ impl Grid {
     }
 }
 
+/// How videos narrower than the screen are fitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Zoom {
+    /// Always fit whole (side bars on a wider screen).
+    Off,
+    /// Zoom to fill the width when content touches the video's side edges.
+    Auto,
+    /// Always zoom to fill the screen.
+    Always,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GridParams {
     pub cols: u32,
@@ -46,6 +57,9 @@ pub struct GridParams {
     pub too_big_scale: f32,
     pub edge_margin: f32,
     pub fade_width: f32,
+    pub zoom: Zoom,
+    /// Auto zoom when this share of a side edge is covered by content.
+    pub zoom_edge: f32,
 }
 
 fn even_at_least_2(v: u32) -> u32 {
@@ -70,6 +84,12 @@ impl GridParams {
             too_big_scale: cfg.too_big_scale,
             edge_margin: cfg.edge_margin,
             fade_width: cfg.fade_width,
+            zoom: match cfg.zoom_fill.to_ascii_lowercase().as_str() {
+                "off" => Zoom::Off,
+                "always" => Zoom::Always,
+                _ => Zoom::Auto,
+            },
+            zoom_edge: cfg.zoom_edge.clamp(0.0, 1.0),
         }
     }
 }
@@ -193,6 +213,8 @@ mod tests {
             too_big_scale: 0.85,
             edge_margin: 0.07,
             fade_width: 0.12,
+            zoom: Zoom::Off,
+            zoom_edge: 0.25,
         }
     }
 
@@ -289,6 +311,21 @@ mod tests {
         let g = to_grid(&RgbImage::from_pixel(160, 80, Rgb([255, 255, 255])), &p, true);
         assert_eq!(cell(&g, 0, 0).unwrap().glyph, b'@');
         assert_eq!(g.coverage(), 1.0);
+    }
+
+    #[test]
+    fn zoom_setting_from_config() {
+        let mut cfg = Config::default();
+        let z = |cfg: &Config| GridParams::from_config(cfg, 3440, 1440).zoom;
+        assert_eq!(z(&cfg), Zoom::Auto);
+        cfg.zoom_fill = "off".into();
+        assert_eq!(z(&cfg), Zoom::Off);
+        cfg.zoom_fill = "ALWAYS".into();
+        assert_eq!(z(&cfg), Zoom::Always);
+        cfg.zoom_fill = "banana".into();
+        assert_eq!(z(&cfg), Zoom::Auto);
+        cfg.zoom_edge = 0.4;
+        assert_eq!(GridParams::from_config(&cfg, 3440, 1440).zoom_edge, 0.4);
     }
 
     #[test]

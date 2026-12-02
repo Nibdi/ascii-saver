@@ -33,6 +33,10 @@ pub struct Config {
     pub glyph_hold_secs: f32,
     /// Random spread of each cell's hold, as a fraction (0.25 = +-25%).
     pub glyph_hold_jitter: f32,
+    /// Videos narrower than the screen: "auto", "always" or "off".
+    pub zoom_fill: String,
+    /// Auto zoom when this share of a side edge is covered by content.
+    pub zoom_edge: f32,
 }
 
 impl Config {
@@ -71,6 +75,8 @@ impl Default for Config {
             fade_secs: 0.6,
             glyph_hold_secs: 0.5,
             glyph_hold_jitter: 0.25,
+            zoom_fill: "auto".to_string(),
+            zoom_edge: 0.25,
         }
     }
 }

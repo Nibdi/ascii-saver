@@ -14,9 +14,11 @@ pub struct VideoGrids {
     pub fps: u32,
     pub frames: Vec<Grid>,
     pub too_big: bool,
+    /// Zoomed to fill the screen width (zoom setting).
+    pub zoomed: bool,
 }
 
-pub const CACHE_VERSION: u32 = 2;
+pub const CACHE_VERSION: u32 = 3;
 
 pub fn cache_key(path: &Path, size: u64, mtime_secs: i64, p_hash: u64) -> String {
     let mut h = DefaultHasher::new();
@@ -36,6 +38,8 @@ pub fn params_hash(p: &GridParams, max_video_secs: f32, video_fps: u32) -> u64 {
         f.to_bits().hash(&mut h);
     }
     video_fps.hash(&mut h);
+    p.zoom.hash(&mut h);
+    p.zoom_edge.to_bits().hash(&mut h);
     h.finish()
 }
 
@@ -119,7 +123,7 @@ mod tests {
     fn sample() -> VideoGrids {
         let a = Grid { cols: 2, rows: 1, cells: vec![Some(Cell { glyph: b'@', rgb: [1, 2, 3] }), None] };
         let b = Grid { cols: 2, rows: 1, cells: vec![None, Some(Cell { glyph: b'.', rgb: [9, 9, 9] })] };
-        VideoGrids { fps: 30, frames: vec![a, b], too_big: false }
+        VideoGrids { fps: 30, frames: vec![a, b], too_big: false, zoomed: false }
     }
 
     #[test]
