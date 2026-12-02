@@ -251,6 +251,9 @@ impl Saver {
             self.build_target(idx, surface, pw, ph);
         } else {
             let instance = self.gpu.as_ref().map(|g| g.instance.clone()).unwrap();
+            // A wl_surface may carry only one GPU surface: drop the old one
+            // (size change) before making the new one.
+            self.screens[idx].target = None;
             let Some(surface) = self.make_surface(&instance, idx) else { return };
             self.build_target(idx, surface, pw, ph);
         }
@@ -261,7 +264,8 @@ impl Saver {
         let wl = NonNull::new(self.screens[idx].layer.wl_surface().id().as_ptr() as *mut _)?;
         // Safety: the display and the wl_surface outlive the wgpu surface:
         // `Screen` declares `target` before `layer`, so it drops first, and
-        // `Saver` keeps the connection alive until after all screens.
+        // `run` drops `saver` (all screens) before `event_loop`, whose
+        // WaylandSource holds the last Connection.
         unsafe {
             instance
                 .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
