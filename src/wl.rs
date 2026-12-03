@@ -75,9 +75,62 @@ impl ProvidesRegistryState for Lister {
 delegate_dispatch2!(Lister);
 delegate_registry!(Lister);
 
+/// The Wayland features the screensaver needs: (protocol name, what it is for).
+pub const NEEDED: [(&str, &str); 2] = [
+    ("zwlr_layer_shell_v1", "drawing over every screen"),
+    ("ext_idle_notifier_v1", "knowing when you are idle"),
+];
+
+/// The needed features missing from a compositor's list of globals.
+pub fn missing_features(interfaces: &[String]) -> Vec<(&'static str, &'static str)> {
+    NEEDED.into_iter().filter(|(name, _)| !interfaces.iter().any(|i| i == name)).collect()
+}
+
+/// Check the running desktop. Ok(()) when supported, else the reason.
+pub fn check_desktop() -> Result<(), String> {
+    let conn = Connection::connect_to_env().map_err(|_| "no Wayland session (X11?)".to_string())?;
+    let (globals, _queue) = registry_queue_init::<Lister>(&conn).map_err(|e| e.to_string())?;
+    let names: Vec<String> = globals.contents().clone_list().into_iter().map(|g| g.interface).collect();
+    let missing = missing_features(&names);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let list: Vec<String> = missing.iter().map(|(n, why)| format!("{n} ({why})")).collect();
+    Err(format!("the compositor lacks {}", list.join(" and ")))
+}
+
+/// What `--check` prints when the desktop is not supported.
+pub fn unsupported_message(reason: &str) -> String {
+    format!(
+        "This desktop is not supported: {reason}.\n\
+         ASCII Saver needs a Wayland desktop with layer shell and idle notify, such as\n\
+         COSMIC, KDE Plasma 6, Sway, Hyprland or niri. GNOME and X11 sessions are not supported."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_present_is_supported() {
+        let have: Vec<String> = ["wl_compositor", "zwlr_layer_shell_v1", "ext_idle_notifier_v1"].map(String::from).to_vec();
+        assert!(missing_features(&have).is_empty());
+    }
+
+    #[test]
+    fn gnome_like_lists_both() {
+        let have: Vec<String> = ["wl_compositor", "wl_seat"].map(String::from).to_vec();
+        let names: Vec<&str> = missing_features(&have).iter().map(|m| m.0).collect();
+        assert_eq!(names, vec!["zwlr_layer_shell_v1", "ext_idle_notifier_v1"]);
+    }
+
+    #[test]
+    fn message_names_reason_and_desktops() {
+        let m = unsupported_message("no Wayland session (X11?)");
+        assert!(m.contains("no Wayland session (X11?)"), "{m}");
+        assert!(m.contains("KDE Plasma") && m.contains("GNOME"), "{m}");
+    }
 
     #[test]
     fn lists_monitors_when_on_wayland() {

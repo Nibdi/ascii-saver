@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Remove ASCII Saver for the current user and restore COSMIC's screen-off.
+# Remove ASCII Saver for the current user (and restore COSMIC's screen-off
+# if install changed it).
 set -euo pipefail
 
 BIN="$HOME/.local/bin/ascii-saver"
@@ -27,7 +28,7 @@ stop saver
 if [ -x "$BIN" ]; then
     "$BIN" --restore-screen-off
 else
-    echo "ascii-saver is not installed in $BIN; COSMIC screen-off left as it is."
+    echo "ascii-saver is not installed in $BIN; screen-off left as it is."
 fi
 
 rm -f "$BIN" "$APPS/ascii-saver-settings.desktop" "$AUTOSTART/ascii-saver-daemon.desktop"

@@ -32,6 +32,9 @@ fi
 echo "Building..."
 cargo build --release --quiet
 
+# Stop here on desktops that cannot run it (GNOME, X11), before touching anything.
+target/release/ascii-saver --check > /dev/null || exit 1
+
 stop daemon
 stop saver
 mkdir -p "$(dirname "$BIN")" "$APPS" "$AUTOSTART" "$CACHE"
@@ -45,4 +48,10 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$APPS"
 
 setsid -f "$BIN" --daemon > "$CACHE/daemon.log" 2>&1 < /dev/null
 echo "Installed $BIN"
-echo "The screensaver watcher is running and starts at login. Settings: ASCII Saver Settings in the app menu."
+echo "The screensaver watcher is running. Settings: ASCII Saver Settings in the app menu."
+case "${XDG_CURRENT_DESKTOP:-}" in
+    *sway*|*Hyprland*|*niri*)
+        echo "This desktop does not run autostart entries: add \"$BIN --daemon\" to its config to start it at login (see README)." ;;
+    *)
+        echo "It starts at login." ;;
+esac

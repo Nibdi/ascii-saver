@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 /// Exit code of a saver that closed normally on input.
 pub const NORMAL_CLOSE: i32 = 0;
-/// How long a saver may keep running after COSMIC reports activity.
+/// How long a saver may keep running after the compositor reports activity.
 const KILL_AFTER: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,7 +28,7 @@ pub struct Watch {
     idle: bool,
     inhibited: bool,
     running: bool,
-    /// When COSMIC reported activity while the saver was running.
+    /// When the compositor reported activity while the saver was running.
     active_since: Option<Instant>,
 }
 

@@ -326,6 +326,9 @@ impl Host {
                     let ms = config::normalized(&self.edited).screen_off_ms();
                     self.note = match crate::screen_off::sync(&crate::screen_off::cosmic_file(), &crate::screen_off::orig_file(), ms) {
                         Ok(true) => Some(format!("Saved. COSMIC screen-off set to {} min.", ms / 60_000)),
+                        Ok(false) if !crate::screen_off::cosmic_file().exists() => {
+                            Some(format!("Saved. {}", crate::screen_off::not_cosmic_note(ms)))
+                        }
                         Ok(false) => Some("Saved.".into()),
                         Err(e) => Some(format!("Saved, but COSMIC screen-off could not be updated: {e}")),
                     };

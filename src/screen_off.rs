@@ -48,10 +48,7 @@ fn write_ms(file: &Path, ms: u64) -> io::Result<()> {
 /// Save the original (once) and set screen-off to `ms`.
 pub fn take_over(file: &Path, orig: &Path, ms: u64) -> io::Result<Outcome> {
     let Some(text) = read(file)? else {
-        return Ok(Outcome::Unchanged(format!(
-            "COSMIC screen-off not found ({}); not changed. Set your screen-off to at least the screensaver's minutes by hand.",
-            file.display()
-        )));
+        return Ok(Outcome::Unchanged(not_cosmic_note(ms)));
     };
     let from_ms = match parse(&text) {
         Some(Some(v)) => v,
@@ -92,6 +89,14 @@ pub fn sync(file: &Path, orig: &Path, ms: u64) -> io::Result<bool> {
     }
     write_ms(file, ms)?;
     Ok(true)
+}
+
+/// For desktops other than COSMIC, where the screen-off time is not ours to set.
+pub fn not_cosmic_note(ms: u64) -> String {
+    format!(
+        "Set your desktop's screen-off (and auto-lock, if any) to at least {} so it does not cut the screensaver short.",
+        minutes(ms)
+    )
 }
 
 fn minutes(ms: u64) -> String {
@@ -160,8 +165,10 @@ mod tests {
     #[test]
     fn missing_file_unchanged() {
         let d = tempfile::tempdir().unwrap();
-        let out = take_over(&d.path().join("nope"), &d.path().join("o"), 1).unwrap();
-        assert!(matches!(out, Outcome::Unchanged(_)));
+        let out = take_over(&d.path().join("nope"), &d.path().join("o"), 35 * 60_000).unwrap();
+        let text = describe(&out);
+        assert!(!text.contains("COSMIC"), "{text}");
+        assert!(text.contains("at least 35 min"), "{text}");
     }
 
     #[test]

@@ -16,6 +16,16 @@ mod video;
 mod wl;
 
 fn main() {
+    if std::env::args().any(|a| a == "--check") {
+        match wl::check_desktop() {
+            Ok(()) => println!("This desktop is supported."),
+            Err(reason) => {
+                eprintln!("{}", wl::unsupported_message(&reason));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--install-screen-off") {
         let cfg = config::load_or_create(&config::default_config_path());
         match screen_off::take_over(&screen_off::cosmic_file(), &screen_off::orig_file(), cfg.screen_off_ms()) {

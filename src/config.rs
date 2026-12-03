@@ -55,7 +55,7 @@ impl Config {
         self.saver_outputs.is_empty() || self.saver_outputs.iter().any(|o| o.eq_ignore_ascii_case(id))
     }
 
-    /// COSMIC screen-off time that leaves the screensaver its full run, in ms.
+    /// Screen-off time that leaves the screensaver its full run, in ms.
     pub fn screen_off_ms(&self) -> u64 {
         ((self.idle_minutes + self.saver_minutes) * 60_000.0).round() as u64
     }
