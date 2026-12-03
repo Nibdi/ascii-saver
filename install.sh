@@ -8,12 +8,14 @@ APPS="$HOME/.local/share/applications"
 AUTOSTART="$HOME/.config/autostart"
 CACHE="$HOME/.cache/ascii-saver"
 
-# Stop a running copy, found by the pid file it wrote, if it is ours.
+# Stop a running copy, found by the pid file it wrote, only if that pid is
+# still this mode (a stale pid may now belong to another program, or to an
+# open settings window).
 stop() {
     local pidfile="$CACHE/$1.pid" pid
     [ -f "$pidfile" ] || return 0
     pid=$(cat "$pidfile")
-    if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q ascii-saver; then
+    if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "ascii-saver --$1"; then
         kill "$pid" 2>/dev/null || true
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             [ -e "/proc/$pid" ] || break
