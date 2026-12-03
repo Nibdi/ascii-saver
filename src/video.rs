@@ -114,11 +114,61 @@ const PROBE_FRAMES: u32 = 60;
 
 type Ffmpeg = (std::process::Child, std::process::ChildStdout, std::thread::JoinHandle<String>);
 
-/// Start `nice -n 19 ffmpeg` decoding up to `max_secs` of `path` through `vf`
+/// Windows process flags for ffmpeg: no console window (it would flash over
+/// the screensaver) and below-normal priority.
+const WINDOWS_FFMPEG_FLAGS: u32 = 0x0800_0000 | 0x0000_4000;
+
+/// The ffmpeg to run. Linux: `ffmpeg` from PATH. Windows: ffmpeg.exe from PATH,
+/// else winget's Links folder (a screensaver started by Windows may still have
+/// the PATH from before ffmpeg was installed), else plain `ffmpeg.exe`.
+fn find_ffmpeg(path_var: Option<&str>, local_app_data: Option<&Path>, exists: impl Fn(&Path) -> bool, windows: bool) -> PathBuf {
+    if !windows {
+        return PathBuf::from("ffmpeg");
+    }
+    let on_path = path_var
+        .into_iter()
+        .flat_map(|v| v.split(';'))
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join("ffmpeg.exe"))
+        .find(|p| exists(p));
+    if let Some(p) = on_path {
+        return p;
+    }
+    if let Some(links) = local_app_data.map(|l| l.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe")) {
+        if exists(&links) {
+            return links;
+        }
+    }
+    PathBuf::from("ffmpeg.exe")
+}
+
+/// ffmpeg at low priority: `nice -n 19 ffmpeg` on Linux, below-normal priority
+/// without a console window on Windows.
+fn ffmpeg_command() -> Command {
+    let path = std::env::var("PATH").ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let ffmpeg = find_ffmpeg(path.as_deref(), local.as_deref(), |p| p.is_file(), cfg!(windows));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(ffmpeg);
+        c.creation_flags(WINDOWS_FFMPEG_FLAGS);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = WINDOWS_FFMPEG_FLAGS;
+        let mut c = Command::new("nice");
+        c.args(["-n", "19"]).arg(ffmpeg);
+        c
+    }
+}
+
+/// Start low-priority ffmpeg decoding up to `max_secs` of `path` through `vf`
 /// to stdout with the given output format args. Stderr is drained on a thread.
 fn spawn_ffmpeg(path: &Path, max_secs: f32, vf: &str, out: &[&str]) -> Result<Ffmpeg, String> {
-    let mut child = Command::new("nice")
-        .args(["-n", "19", "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-t"])
+    let mut child = ffmpeg_command()
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-t"])
         .arg(format!("{max_secs}"))
         .arg("-i")
         .arg(path)
@@ -128,7 +178,15 @@ fn spawn_ffmpeg(path: &Path, max_secs: f32, vf: &str, out: &[&str]) -> Result<Ff
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("could not start nice/ffmpeg: {e}"))?;
+        .map_err(|e| {
+            // Windows starts ffmpeg directly, so a missing one fails here
+            // (Linux: nice starts and exits 127, handled by the callers).
+            if e.kind() == std::io::ErrorKind::NotFound && cfg!(windows) {
+                FFMPEG_MISSING.to_string()
+            } else {
+                format!("could not start ffmpeg: {e}")
+            }
+        })?;
     let stdout = child.stdout.take().expect("piped stdout");
     let mut stderr = child.stderr.take().expect("piped stderr");
     let err_thread = std::thread::spawn(move || {
@@ -313,6 +371,29 @@ pub(crate) mod tests {
             zoom: Zoom::Off,
             zoom_edge: 0.25,
         }
+    }
+
+    #[test]
+    fn ffmpeg_on_path_wins() {
+        let found = find_ffmpeg(Some(r"C:\x;C:\bin"), None, |p| p == Path::new(r"C:\bin").join("ffmpeg.exe"), true);
+        assert_eq!(found, Path::new(r"C:\bin").join("ffmpeg.exe"));
+    }
+
+    #[test]
+    fn ffmpeg_winget_links_fallback() {
+        let links = Path::new(r"C:\L").join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
+        let found = find_ffmpeg(Some(r"C:\x"), Some(Path::new(r"C:\L")), |p| p == links, true);
+        assert_eq!(found, links);
+    }
+
+    #[test]
+    fn ffmpeg_linux_is_plain_name() {
+        assert_eq!(find_ffmpeg(Some("/usr/bin"), None, |_| true, false), PathBuf::from("ffmpeg"));
+    }
+
+    #[test]
+    fn windows_flags_value() {
+        assert_eq!(WINDOWS_FFMPEG_FLAGS, 0x0800_4000);
     }
 
     /// Generates tests/fixtures/{small,full,fake}.mp4 once per test run.

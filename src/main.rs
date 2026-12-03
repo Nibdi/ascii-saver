@@ -1,3 +1,6 @@
+// Windows: a GUI program (no console window when the screensaver starts).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod anim;
 mod app;
 mod cache;
@@ -23,6 +26,8 @@ mod video;
 mod wl;
 
 fn main() {
+    #[cfg(windows)]
+    log_to_file();
     #[cfg(target_os = "linux")]
     if linux_flags() {
         return;
@@ -82,4 +87,22 @@ fn linux_flags() -> bool {
         std::process::exit(saver::run(cfg, from_daemon));
     }
     false
+}
+
+/// Windows: there is no console, so messages go to
+/// %LOCALAPPDATA%\ascii-saver\ascii-saver.log (started fresh each run).
+#[cfg(windows)]
+fn log_to_file() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    let dir = config::cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(f) = std::fs::File::create(dir.join("ascii-saver.log")) {
+        let h = f.into_raw_handle();
+        // SAFETY: h is a valid file handle that stays open for the process.
+        unsafe {
+            SetStdHandle(STD_ERROR_HANDLE, h);
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+        }
+    }
 }
