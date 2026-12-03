@@ -3,7 +3,7 @@
 //! pointer is hidden, and input closes it (same rules as on Linux).
 
 use super::monitors::{friendly_names, monitor_id};
-use super::plan::{role, screen_point, Role};
+use super::plan::{clamp_size, role, screen_point, surface_fits, Role};
 use crate::anim::Instance;
 use crate::config::{self, Config};
 use crate::debounce::Debounce;
@@ -38,6 +38,10 @@ struct Screen {
     /// Playback is rebuilt only once the size has settled (Windows resizes a
     /// new fullscreen window several times).
     resize_wait: Debounce,
+    /// The surface is configured for the window's current size.
+    ready: bool,
+    /// The window was made visible (after its first frame).
+    shown: bool,
     window: Arc<Window>,
     id: String,
 }
@@ -125,10 +129,13 @@ impl Saver {
                 continue;
             }
             // Place the window on its monitor first; fullscreen alone may
-            // leave it on the main monitor (seen under Wine).
+            // leave it on the main monitor (seen under Wine). No size: Windows
+            // rescales a set size when the window lands on a monitor with
+            // another scale (a 300% TV made it 3x too big). Hidden until its
+            // first frame, so no white window flashes up.
             let attrs = Window::default_attributes()
                 .with_position(monitor.position())
-                .with_inner_size(monitor.size())
+                .with_visible(false)
                 .with_title("ASCII Saver")
                 .with_decorations(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
@@ -162,33 +169,48 @@ impl Saver {
             let (device, queue) =
                 pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
             drop(probe);
+            // Log GPU errors instead of crashing; the next resize or frame
+            // usually fixes them.
+            device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| eprintln!("saver: GPU error: {e}")));
             self.gpu = Some(Gpu { instance, adapter, device, queue });
         }
         let gpu = self.gpu.as_ref().expect("gpu set above");
         let surface = gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         let size = window.inner_size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        let ready = surface_fits(size.width, size.height, max);
+        let (w, h) = clamp_size(size.width, size.height, max);
         let mut config = surface.get_default_config(&gpu.adapter, w, h).ok_or("surface not supported")?;
         let caps = surface.get_capabilities(&gpu.adapter);
         if let Some(f) = caps.formats.iter().find(|f| f.is_srgb()) {
             config.format = *f;
         }
         config.present_mode = wgpu::PresentMode::Fifo;
-        surface.configure(&gpu.device, &config);
+        if ready {
+            surface.configure(&gpu.device, &config);
+        }
         let atlas = Atlas::build(FONT, self.cfg.cell_width, self.cfg.cell_height);
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, self.cfg.bloom_strength);
         let show = animate.then(|| Show::new(&self.cfg, w, h, false));
         let resize_wait = Debounce::new(Duration::from_millis(300));
-        self.screens.push(Screen { surface, config, renderer, show, drawn_black: false, resize_wait, window, id });
+        self.screens.push(Screen { surface, config, renderer, show, drawn_black: false, resize_wait, window, id, ready, shown: false });
         Ok(())
     }
 
     fn resize(&mut self, idx: usize, w: u32, h: u32) {
         let Some(gpu) = self.gpu.as_ref() else { return };
         let screen = &mut self.screens[idx];
-        if w == 0 || h == 0 || (screen.config.width == w && screen.config.height == h) {
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        if !surface_fits(w, h, max) {
+            // Passing size while the window settles; wait for the next one.
+            eprintln!("saver: {} reported {w}x{h}, too big for the GPU, waiting", screen.id);
+            screen.ready = false;
             return;
         }
+        if screen.ready && screen.config.width == w && screen.config.height == h {
+            return;
+        }
+        screen.ready = true;
         screen.config.width = w;
         screen.config.height = h;
         screen.surface.configure(&gpu.device, &screen.config);
@@ -211,6 +233,9 @@ impl Saver {
                 if screen.show.is_some() {
                     screen.show = Some(Show::new(&self.cfg, w, h, false));
                 }
+            }
+            if !screen.ready {
+                continue;
             }
             let animated = screen.show.is_some() && !blank;
             if !animated && screen.drawn_black {
@@ -237,6 +262,12 @@ impl Saver {
             screen.renderer.render(&gpu.device, &gpu.queue, &view, &self.instances, offset);
             screen.window.pre_present_notify();
             gpu.queue.present(frame);
+            if !screen.shown {
+                screen.shown = true;
+                screen.window.set_visible(true);
+                // Keys go to the focused window; a hidden one never got focus.
+                screen.window.focus_window();
+            }
             drew = true;
         }
         if drew && !self.first_frame_logged {

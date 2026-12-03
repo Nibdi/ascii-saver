@@ -26,6 +26,18 @@ pub fn screen_point(window_pos: (i32, i32), local: (f64, f64)) -> (f64, f64) {
     (window_pos.0 as f64 + local.0, window_pos.1 as f64 + local.1)
 }
 
+/// Whether a window of w x h can have a GPU surface (the device's largest
+/// texture side is `max`). A window can briefly report a wrong size while it
+/// moves to a monitor with another scale (seen: 300% TV, 3x too big).
+pub fn surface_fits(w: u32, h: u32, max: u32) -> bool {
+    w > 0 && h > 0 && w <= max && h <= max
+}
+
+/// The nearest size that does fit.
+pub fn clamp_size(w: u32, h: u32, max: u32) -> (u32, u32) {
+    (w.clamp(1, max), h.clamp(1, max))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +84,14 @@ mod tests {
         assert!(!d.pointer(later, x2, y2), "2 px across the border must not close it");
         let (x3, y3) = screen_point((3440, 0), (60.0, 700.0));
         assert!(d.pointer(later, x3, y3), "a real move still closes it");
+    }
+
+    #[test]
+    fn surface_size_limits() {
+        assert!(surface_fits(3840, 2160, 8192));
+        assert!(!surface_fits(11520, 6480, 8192), "300% scaled TV seen on Windows");
+        assert!(!surface_fits(0, 1080, 8192));
+        assert_eq!(clamp_size(11520, 6480, 8192), (8192, 6480));
+        assert_eq!(clamp_size(0, 0, 8192), (1, 1));
     }
 }
