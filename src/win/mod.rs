@@ -3,5 +3,6 @@
 
 pub mod monitors;
 pub mod plan;
+pub mod power;
 #[cfg(windows)]
 pub mod saver;

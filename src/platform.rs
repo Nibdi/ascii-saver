@@ -14,7 +14,8 @@ pub fn list_monitors() -> Result<Vec<Monitor>, String> {
     return Err("monitor list not supported here".into());
 }
 
-/// The note shown after Save (Linux: keeps COSMIC's screen-off in step).
+/// The note shown after Save. Keeps screen-off in step: COSMIC on Linux, the
+/// power plan's display-off on Windows.
 pub fn after_save(cfg: &Config) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -27,7 +28,9 @@ pub fn after_save(cfg: &Config) -> Option<String> {
             Err(e) => Some(format!("Saved, but COSMIC screen-off could not be updated: {e}")),
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Some(crate::win::power::sync_on_save(cfg));
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = cfg;
         Some("Saved.".into())
