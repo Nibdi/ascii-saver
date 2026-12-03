@@ -19,6 +19,8 @@ mod render;
 mod saver;
 #[cfg(target_os = "linux")]
 mod screen_off;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod scr;
 mod settings;
 mod show;
 mod video;
@@ -31,6 +33,21 @@ fn main() {
     #[cfg(target_os = "linux")]
     if linux_flags() {
         return;
+    }
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match scr::parse_scr_args(&args) {
+            Some(scr::ScrMode::Run) => std::process::exit(windows_saver()),
+            Some(scr::ScrMode::Configure) => {
+                settings::run(config::default_config_path());
+                return;
+            }
+            // The small preview in Windows' dialog is not drawn (yet).
+            Some(scr::ScrMode::Preview) => return,
+            None if args.iter().any(|a| a == "--saver") => std::process::exit(windows_saver()),
+            None => {}
+        }
     }
     if std::env::args().any(|a| a == "--settings") {
         settings::run(config::default_config_path());
@@ -105,4 +122,11 @@ fn log_to_file() {
             SetStdHandle(STD_OUTPUT_HANDLE, h);
         }
     }
+}
+
+/// Windows: run the screensaver (filled in by the Windows saver task).
+#[cfg(windows)]
+fn windows_saver() -> i32 {
+    eprintln!("the Windows screensaver is not built yet");
+    1
 }
