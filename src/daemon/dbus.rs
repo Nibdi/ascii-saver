@@ -25,9 +25,127 @@ pub fn parse_line(line: &str) -> Option<BusEvent> {
     }
 }
 
+fn busctl() -> std::process::Command {
+    let mut c = std::process::Command::new("busctl");
+    c.args([
+        "--user",
+        "monitor",
+        "--json=short",
+        "--match=interface='org.freedesktop.ScreenSaver'",
+        "--match=type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
+    ]);
+    c
+}
+
+/// Watch D-Bus inhibitors in a thread; sends `true`/`false` whenever the
+/// "some app is inhibiting" state flips.
+pub fn spawn_watch(tx: std::sync::mpsc::Sender<bool>) {
+    std::thread::spawn(move || watch_loop(busctl, tx, std::time::Duration::from_secs(2), None));
+}
+
+/// Run the monitor command again and again (with `backoff`, doubling up to a
+/// minute) so a dying busctl never leaves the saver held off. `max_runs`
+/// limits the runs for tests.
+fn watch_loop(
+    make: impl Fn() -> std::process::Command,
+    tx: std::sync::mpsc::Sender<bool>,
+    backoff: std::time::Duration,
+    max_runs: Option<usize>,
+) {
+    use std::io::BufRead;
+    let mut wait = backoff;
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        let mut cmd = make();
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        match cmd.spawn() {
+            Err(e) => eprintln!("daemon: cannot watch D-Bus inhibitors (busctl: {e}); only Wayland inhibitors count for now"),
+            Ok(mut child) => {
+                eprintln!("daemon: watching D-Bus inhibitors");
+                let started = std::time::Instant::now();
+                // A fresh run knows nothing of earlier inhibitors.
+                let mut inhibitors = super::inhibit::Inhibitors::default();
+                let mut was = false;
+                if let Some(out) = child.stdout.take() {
+                    for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                        match parse_line(&line) {
+                            Some(BusEvent::Inhibit { sender, app }) => inhibitors.inhibit(&sender, &app),
+                            Some(BusEvent::UnInhibit { sender }) => inhibitors.uninhibit(&sender),
+                            Some(BusEvent::NameLost { name }) => inhibitors.name_lost(&name),
+                            None => continue,
+                        }
+                        let now = inhibitors.active();
+                        if now != was {
+                            was = now;
+                            if now {
+                                eprintln!("daemon: held off by {}", inhibitors.apps().join(", "));
+                            } else {
+                                eprintln!("daemon: no D-Bus inhibitors");
+                            }
+                            if tx.send(now).is_err() {
+                                let _ = child.kill();
+                                return;
+                            }
+                        }
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                // The watch ended: release any hold so the saver is not stuck off.
+                if was {
+                    eprintln!("daemon: D-Bus watch ended while held off; releasing");
+                    if tx.send(false).is_err() {
+                        return;
+                    }
+                }
+                // A run that lasted a while was healthy: start the backoff over.
+                if started.elapsed() > std::time::Duration::from_secs(60) {
+                    wait = backoff;
+                }
+            }
+        }
+        if max_runs.is_some_and(|m| runs >= m) {
+            return;
+        }
+        eprintln!("daemon: D-Bus watch ended; restarting in {} s", wait.as_secs_f32());
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(std::time::Duration::from_secs(60));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn fake_busctl(line: &str) -> impl Fn() -> std::process::Command + use<> {
+        let line = line.to_string();
+        move || {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg("printf '%s\\n' \"$LINE\"").env("LINE", &line);
+            c
+        }
+    }
+
+    fn inhibit_line() -> &'static str {
+        SAMPLE.lines().find(|l| l.contains("\"Inhibit\"")).unwrap()
+    }
+
+    #[test]
+    fn restarts_and_releases_when_busctl_ends() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch_loop(fake_busctl(inhibit_line()), tx, Duration::from_millis(10), Some(2));
+        let got: Vec<bool> = rx.try_iter().collect();
+        assert_eq!(got, vec![true, false, true, false]);
+    }
+
+    #[test]
+    fn quiet_end_sends_nothing() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch_loop(fake_busctl("{}"), tx, Duration::from_millis(10), Some(2));
+        assert_eq!(rx.try_iter().count(), 0);
+    }
 
     const SAMPLE: &str = include_str!("busctl_sample.jsonl");
 
@@ -50,56 +168,4 @@ mod tests {
         assert_eq!(parse_line("not json"), None);
         assert_eq!(parse_line("{}"), None);
     }
-}
-
-/// Watch D-Bus inhibitors in a thread; sends `true`/`false` whenever the
-/// "some app is inhibiting" state flips. Without busctl, logs and sends nothing.
-pub fn spawn_watch(tx: std::sync::mpsc::Sender<bool>) {
-    use std::io::BufRead;
-    std::thread::spawn(move || {
-        let child = std::process::Command::new("busctl")
-            .args([
-                "--user",
-                "monitor",
-                "--json=short",
-                "--match=interface='org.freedesktop.ScreenSaver'",
-                "--match=type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("daemon: cannot watch D-Bus inhibitors (busctl: {e}); only Wayland inhibitors count");
-                return;
-            }
-        };
-        eprintln!("daemon: watching D-Bus inhibitors");
-        let Some(out) = child.stdout.take() else { return };
-        let mut inhibitors = super::inhibit::Inhibitors::default();
-        let mut was = false;
-        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-            match parse_line(&line) {
-                Some(BusEvent::Inhibit { sender, app }) => inhibitors.inhibit(&sender, &app),
-                Some(BusEvent::UnInhibit { sender }) => inhibitors.uninhibit(&sender),
-                Some(BusEvent::NameLost { name }) => inhibitors.name_lost(&name),
-                None => continue,
-            }
-            let now = inhibitors.active();
-            if now != was {
-                was = now;
-                if now {
-                    eprintln!("daemon: held off by {}", inhibitors.apps().join(", "));
-                } else {
-                    eprintln!("daemon: no D-Bus inhibitors");
-                }
-                if tx.send(now).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = child.kill();
-        eprintln!("daemon: D-Bus inhibitor watch ended");
-    });
 }
