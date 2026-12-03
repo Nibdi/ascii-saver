@@ -38,6 +38,31 @@ pub fn clamp_size(w: u32, h: u32, max: u32) -> (u32, u32) {
     (w.clamp(1, max), h.clamp(1, max))
 }
 
+/// The last few input and window events, written to the log when a key
+/// closes the saver, to find where an unexpected key came from.
+pub struct RecentEvents {
+    items: std::collections::VecDeque<(u128, String)>,
+    cap: usize,
+}
+
+impl RecentEvents {
+    pub fn new(cap: usize) -> RecentEvents {
+        RecentEvents { items: std::collections::VecDeque::with_capacity(cap), cap }
+    }
+
+    /// `ms`: time since the saver started.
+    pub fn push(&mut self, ms: u128, text: String) {
+        if self.items.len() == self.cap {
+            self.items.pop_front();
+        }
+        self.items.push_back((ms, text));
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        self.items.iter().map(|(ms, t)| format!("{:.2} s {t}", *ms as f64 / 1000.0)).collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +118,14 @@ mod tests {
         assert!(!surface_fits(0, 1080, 8192));
         assert_eq!(clamp_size(11520, 6480, 8192), (8192, 6480));
         assert_eq!(clamp_size(0, 0, 8192), (1, 1));
+    }
+
+    #[test]
+    fn recent_events_keep_the_last_few() {
+        let mut r = RecentEvents::new(3);
+        for i in 0..5 {
+            r.push(i * 100, format!("e{i}"));
+        }
+        assert_eq!(r.lines(), vec!["0.20 s e2", "0.30 s e3", "0.40 s e4"]);
     }
 }

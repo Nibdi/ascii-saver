@@ -443,6 +443,8 @@ impl Host {
         gfx.queue.submit(extra.into_iter().chain([enc.finish()]));
         gfx.window.pre_present_notify();
         gfx.queue.present(frame);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| eprintln!("settings: first frame {} ms after start", crate::logfile::ms_since_start()));
         for id in &out.textures_delta.free {
             gfx.egui_rend.free_texture(id);
         }

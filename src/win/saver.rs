@@ -3,7 +3,7 @@
 //! pointer is hidden, and input closes it (same rules as on Linux).
 
 use super::monitors::{friendly_names, monitor_id};
-use super::plan::{clamp_size, role, screen_point, surface_fits, Role};
+use super::plan::{clamp_size, role, screen_point, surface_fits, RecentEvents, Role};
 use crate::anim::Instance;
 use crate::config::{self, Config};
 use crate::debounce::Debounce;
@@ -60,6 +60,10 @@ struct Saver {
     started: bool,
     /// Last time one of our windows moved, resized or changed focus.
     unsettled_at: Instant,
+    /// Recent input, logged when a key closes the saver.
+    recent: RecentEvents,
+    /// Raw input device names, looked up once per device.
+    device_names: std::collections::HashMap<winit::event::DeviceId, String>,
 }
 
 /// Input this soon after a window moved, resized or changed focus is ignored:
@@ -102,6 +106,8 @@ pub fn run(cfg: Config) -> i32 {
         first_frame_logged: false,
         started: false,
         unsettled_at: now,
+        recent: RecentEvents::new(12),
+        device_names: std::collections::HashMap::new(),
     };
     if let Err(e) = event_loop.run_app(&mut saver) {
         eprintln!("saver: event loop error: {e}");
@@ -294,6 +300,26 @@ impl ApplicationHandler for Saver {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let now = Instant::now();
         let Some(idx) = self.screens.iter().position(|s| s.window.id() == id) else { return };
+        let ms = self.start.elapsed().as_millis();
+        match &event {
+            WindowEvent::KeyboardInput { event: k, is_synthetic, .. } => self.recent.push(
+                ms,
+                format!(
+                    "key {:?} {:?} physical {:?}{}{} on {}",
+                    k.state,
+                    k.logical_key,
+                    k.physical_key,
+                    if k.repeat { " repeat" } else { "" },
+                    if *is_synthetic { " synthetic" } else { "" },
+                    self.screens[idx].id
+                ),
+            ),
+            WindowEvent::Focused(f) => self.recent.push(ms, format!("focus {f} on {}", self.screens[idx].id)),
+            WindowEvent::Moved(p) => self.recent.push(ms, format!("moved to {},{} ({})", p.x, p.y, self.screens[idx].id)),
+            WindowEvent::Resized(sz) => self.recent.push(ms, format!("resized to {}x{} ({})", sz.width, sz.height, self.screens[idx].id)),
+            WindowEvent::MouseInput { state, button, .. } => self.recent.push(ms, format!("mouse {button:?} {state:?}")),
+            _ => {}
+        }
         let close: Option<String> = match event {
             WindowEvent::CloseRequested => Some("a close request".into()),
             // Synthetic key events are sent for keys held when a window gets
@@ -304,7 +330,8 @@ impl ApplicationHandler for Saver {
                     eprintln!("saver: ignored a key while windows settle ({:?})", event.logical_key);
                     None
                 } else {
-                    (pressed && self.dismiss.press(now)).then(|| format!("a key ({:?})", event.logical_key))
+                    (pressed && self.dismiss.press(now))
+                        .then(|| format!("a key ({:?}, physical {:?})", event.logical_key, event.physical_key))
                 }
             }
             WindowEvent::Focused(_) | WindowEvent::Moved(_) => {
@@ -333,8 +360,27 @@ impl ApplicationHandler for Saver {
         };
         if let Some(why) = close {
             eprintln!("saver: closed by {why} after {:.1} s", self.start.elapsed().as_secs_f32());
+            if why.starts_with("a key") {
+                eprintln!("saver: events before closing (device \"none\" = sent by software, not a keyboard):");
+                for line in self.recent.lines() {
+                    eprintln!("saver:   {line}");
+                }
+            }
             el.exit();
         }
+    }
+
+    /// Raw key events carry the device they came from; software-made keys
+    /// have none. Only recorded, for the close log.
+    fn device_event(&mut self, _el: &ActiveEventLoop, device: winit::event::DeviceId, event: winit::event::DeviceEvent) {
+        let winit::event::DeviceEvent::Key(k) = event else { return };
+        use winit::platform::windows::DeviceIdExtWindows;
+        let name = self
+            .device_names
+            .entry(device)
+            .or_insert_with(|| device.persistent_identifier().unwrap_or_else(|| "none".into()))
+            .clone();
+        self.recent.push(self.start.elapsed().as_millis(), format!("raw key {:?} {:?} from device {name}", k.physical_key, k.state));
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {

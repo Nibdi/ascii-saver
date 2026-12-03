@@ -31,6 +31,7 @@ mod wl;
 mod win;
 
 fn main() {
+    logfile::mark_start();
     #[cfg(windows)]
     log_to_file();
     #[cfg(target_os = "linux")]
@@ -120,7 +121,7 @@ fn log_to_file() {
     if let Ok(mut f) = logfile::open_log(&dir.join("ascii-saver.log"), 1024 * 1024) {
         use std::io::Write;
         let args: Vec<String> = std::env::args().skip(1).collect();
-        let _ = writeln!(f, "--- start: {} (pid {})", args.join(" "), std::process::id());
+        let _ = writeln!(f, "--- {} start: {} (pid {})", logfile::local_stamp(), args.join(" "), std::process::id());
         let h = f.into_raw_handle();
         // SAFETY: h is a valid file handle that stays open for the process.
         unsafe {
