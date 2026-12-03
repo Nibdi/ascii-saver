@@ -27,7 +27,8 @@ cached.
 | desktop | status |
 |---|---|
 | COSMIC | tested, daily use |
-| KDE Plasma 6, Sway, Hyprland, niri, other wlroots desktops | should work, untested |
+| Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
+| KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
 | GNOME | not supported (no layer shell or idle notify) |
 | X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
 
