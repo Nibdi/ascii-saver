@@ -10,6 +10,22 @@ $ConfigDir  = Join-Path $env:APPDATA 'ascii-saver'
 $Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCII Saver Settings.lnk'
 $DesktopKey = 'HKCU:\Control Panel\Desktop'
 
+# Tell the running session about the new screensaver settings (the registry
+# alone is only read at sign-in).
+Add-Type -Namespace AsciiSaver -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
+function Update-ScreenSaverSession($active, $timeoutSecs) {
+    # SPI_SETSCREENSAVETIMEOUT 0x0F, SPI_SETSCREENSAVEACTIVE 0x11, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
+    if ("$timeoutSecs" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$active" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
+}
+
+# Our screensaver or settings window, if running (a .scr may not be named
+# plain "ascii-saver" in the process list).
+function Stop-AsciiSaver {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
+    Stop-AsciiSaver
+}
+
 function Get-RegValue($name) {
     $v = Get-ItemProperty -Path $DesktopKey -Name $name -ErrorAction SilentlyContinue
     if ($null -eq $v) { return '' }
@@ -43,13 +59,16 @@ Write-Host ''
 Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
 
 if (Test-Path $StateFile) {
-    $state = (Get-Content -Raw $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
+    $state = (Get-Content -Raw -Encoding UTF8 $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
     Write-Host 'Settings:'
     Restore-RegValue 'SCRNSAVE.EXE' $state.prev.scrnsave $state.ours.scrnsave 'Screensaver'
     Restore-RegValue 'ScreenSaveTimeOut' $state.prev.timeout $state.ours.timeout 'Screensaver wait time'
     # ScreenSaveActive follows the screensaver: only when ours was put back.
     if ((Get-RegValue 'SCRNSAVE.EXE') -eq $state.prev.scrnsave -and $state.prev.active -ne '') {
         Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value $state.prev.active
+        Update-ScreenSaverSession $state.prev.active (Get-RegValue 'ScreenSaveTimeOut')
+    } else {
+        Update-ScreenSaverSession '' (Get-RegValue 'ScreenSaveTimeOut')
     }
     if ($null -eq $state.ours.display_off_ac) {
         Write-Host '  - Display off: not changed by install'
@@ -62,7 +81,14 @@ if (Test-Path $StateFile) {
     }
     Remove-Item -Force $StateFile
 } else {
-    Write-Host "No install record found ($StateFile), so Windows settings are left as they are."
+    Write-Host "No install record found ($StateFile), so the old values cannot be put back."
+    if ((Get-RegValue 'SCRNSAVE.EXE') -like '*ascii*saver*.scr') {
+        # Do not leave Windows pointing at a screensaver that is about to be deleted.
+        Remove-ItemProperty -Path $DesktopKey -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue
+        Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value '0'
+        Update-ScreenSaverSession 0 ''
+        Write-Host '  - Screensaver: set to none'
+    }
 }
 
 Remove-Item -Force -ErrorAction SilentlyContinue $Shortcut

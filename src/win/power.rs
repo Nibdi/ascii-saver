@@ -72,10 +72,20 @@ pub fn parse_reg_value(reg_query: &str, name: &str) -> Option<String> {
     })
 }
 
-pub fn decide_sync(state: Option<&State>, current_ac: u32, target_secs: u32) -> Sync {
+/// The first power scheme GUID in `powercfg /getactivescheme` output.
+pub fn parse_scheme_guid(text: &str) -> Option<String> {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .find(|w| w.len() == 36 && w.split('-').map(str::len).eq([8, 4, 4, 4, 12]))
+        .map(str::to_ascii_lowercase)
+}
+
+/// `active_scheme`: the power plan in use now. A different plan than the one
+/// install changed is the user's choice: left alone.
+pub fn decide_sync(state: Option<&State>, active_scheme: &str, current_ac: u32, target_secs: u32) -> Sync {
     match state {
         None => Sync::NotInstalled,
         Some(s) if s.ours.display_off_ac.is_none() => Sync::NotInstalled,
+        Some(s) if !s.scheme.eq_ignore_ascii_case(active_scheme) => Sync::LeaveChanged,
         Some(s) if s.ours.display_off_ac != Some(current_ac) => Sync::LeaveChanged,
         Some(_) => Sync::Write(target_secs),
     }
@@ -90,7 +100,7 @@ pub fn sync_on_save(cfg: &crate::config::Config) -> String {
         return "Saved.".into();
     };
     match try_sync(cfg, &mut state) {
-        Ok(None) => "Saved. Display-off was changed outside ASCII Saver, left as it is.".into(),
+        Ok(None) => "Saved. Display-off (or the power plan) was changed outside ASCII Saver, left as it is.".into(),
         Ok(Some(secs)) => match serde_json::to_string_pretty(&state).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
             Ok(()) => format!("Saved. Display-off set to {} min.", secs / 60),
             Err(e) => format!("Saved. Display-off set to {} min, but {} could not be updated: {e}", secs / 60, path.display()),
@@ -107,9 +117,15 @@ fn try_sync(cfg: &crate::config::Config, state: &mut State) -> Result<Option<u32
         .and_then(|v| v.parse().ok())
         .ok_or("no screensaver wait time in the registry")?;
     let target = wait + (cfg.saver_minutes * 60.0).round() as u32;
-    let query = run("powercfg", &["/query", &state.scheme, "SUB_VIDEO", "VIDEOIDLE"])?;
-    let current = parse_ac_index(&query).ok_or("could not read the display-off time")?;
-    match decide_sync(Some(state), current, target) {
+    let active = parse_scheme_guid(&run("powercfg", &["/getactivescheme"])?).ok_or("could not find the active power plan")?;
+    // Only query the saved plan while it is the one in use (it may be deleted).
+    let current = if state.scheme.eq_ignore_ascii_case(&active) {
+        let query = run("powercfg", &["/query", &state.scheme, "SUB_VIDEO", "VIDEOIDLE"])?;
+        parse_ac_index(&query).ok_or("could not read the display-off time")?
+    } else {
+        0
+    };
+    match decide_sync(Some(state), &active, current, target) {
         Sync::Write(secs) => {
             run("powercfg", &["/setacvalueindex", &state.scheme, "SUB_VIDEO", "VIDEOIDLE", &secs.to_string()])?;
             // Re-apply the active scheme so a change to it takes effect now.
@@ -140,6 +156,8 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const G: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
 
     const QUERY: &str = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)
   Subgroup GUID: 7516b95f-f776-4464-8c53-06167f40cc99  (Display)
@@ -187,17 +205,17 @@ mod tests {
 
     #[test]
     fn no_state_not_installed() {
-        assert_eq!(decide_sync(None, 2100, 3900), Sync::NotInstalled);
+        assert_eq!(decide_sync(None, G, 2100, 3900), Sync::NotInstalled);
     }
 
     #[test]
     fn changed_by_user_left_alone() {
-        assert_eq!(decide_sync(Some(&state(2100)), 900, 3900), Sync::LeaveChanged);
+        assert_eq!(decide_sync(Some(&state(2100)), G, 900, 3900), Sync::LeaveChanged);
     }
 
     #[test]
     fn ours_gets_written() {
-        assert_eq!(decide_sync(Some(&state(2100)), 2100, 3900), Sync::Write(3900));
+        assert_eq!(decide_sync(Some(&state(2100)), G, 2100, 3900), Sync::Write(3900));
     }
 
     #[test]
@@ -213,7 +231,7 @@ mod tests {
     fn display_off_left_at_install_is_not_synced() {
         let mut s = state(2100);
         s.ours.display_off_ac = None;
-        assert_eq!(decide_sync(Some(&s), 2100, 3900), Sync::NotInstalled);
+        assert_eq!(decide_sync(Some(&s), G, 2100, 3900), Sync::NotInstalled);
     }
 
     #[test]
@@ -222,5 +240,19 @@ mod tests {
         let s = parse_state(json).expect("parses");
         assert_eq!(s.ours.display_off_ac, None);
         assert!(parse_state("not json").is_none());
+    }
+
+    #[test]
+    fn other_active_plan_is_left_alone() {
+        let other = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+        assert_eq!(decide_sync(Some(&state(2100)), other, 2100, 3900), Sync::LeaveChanged);
+        assert_eq!(decide_sync(Some(&state(2100)), &G.to_uppercase(), 2100, 3900), Sync::Write(3900));
+    }
+
+    #[test]
+    fn parses_active_scheme_guid() {
+        let out = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\r\n";
+        assert_eq!(parse_scheme_guid(out).as_deref(), Some(G));
+        assert_eq!(parse_scheme_guid("Energischema-GUID: (none)"), None);
     }
 }

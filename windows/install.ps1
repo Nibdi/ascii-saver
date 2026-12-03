@@ -13,6 +13,22 @@ $Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCI
 $DesktopKey = 'HKCU:\Control Panel\Desktop'
 $DefaultBlankMinutes = 30
 
+# Tell the running session about the new screensaver settings (the registry
+# alone is only read at sign-in).
+Add-Type -Namespace AsciiSaver -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
+function Update-ScreenSaverSession($active, $timeoutSecs) {
+    # SPI_SETSCREENSAVETIMEOUT 0x0F, SPI_SETSCREENSAVEACTIVE 0x11, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
+    if ("$timeoutSecs" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$active" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
+}
+
+# Our screensaver or settings window, if running (a .scr may not be named
+# plain "ascii-saver" in the process list).
+function Stop-AsciiSaver {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
+    Stop-AsciiSaver
+}
+
 function Get-RegValue($name) {
     $v = Get-ItemProperty -Path $DesktopKey -Name $name -ErrorAction SilentlyContinue
     if ($null -eq $v) { return '' }
@@ -47,7 +63,7 @@ function Ask-Minutes($prompt, $suggested) {
 }
 
 function Format-Minutes($seconds) {
-    if ($seconds -eq '' -or $null -eq $seconds) { return 'not set' }
+    if ($null -eq $seconds -or "$seconds" -eq '') { return 'not set' }
     if ([int64]$seconds -eq 0) { return 'never' }
     return "$([math]::Round([int64]$seconds / 60)) min"
 }
@@ -70,6 +86,9 @@ if (-not (Test-Path $source)) {
 Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Force $source $Scr
+# A downloaded zip marks files as from the internet; Windows may then warn
+# each time the screensaver starts.
+Unblock-File -Path $Scr -ErrorAction SilentlyContinue
 Write-Host "Copied the screensaver to $Scr"
 Write-Host ''
 
@@ -97,8 +116,15 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and -not (Test-Path
 $scheme = Get-ActiveScheme
 $state = $null
 if (Test-Path $StateFile) {
-    $state = (Get-Content -Raw $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
-    $scheme = $state.scheme
+    $state = (Get-Content -Raw -Encoding UTF8 $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
+    $saved = $state.scheme
+    try { Get-DisplayOffAc $saved | Out-Null; $scheme = $saved }
+    catch {
+        # The power plan install changed is gone: start over on the active one.
+        $state.scheme = $scheme
+        $state.prev.display_off_ac = Get-DisplayOffAc $scheme
+        $state.ours.display_off_ac = $null
+    }
 }
 $nowScr     = Get-RegValue 'SCRNSAVE.EXE'
 $nowActive  = Get-RegValue 'ScreenSaveActive'
@@ -137,6 +163,7 @@ try { $shortScr = (New-Object -ComObject Scripting.FileSystemObject).GetFile($Sc
 Set-ItemProperty -Path $DesktopKey -Name 'SCRNSAVE.EXE' -Value $shortScr
 Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value '1'
 Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveTimeOut' -Value ([string]$waitSecs)
+Update-ScreenSaverSession 1 $waitSecs
 $state.ours.scrnsave = $shortScr
 $state.ours.timeout = [string]$waitSecs
 if ($displayMin -gt 0) {
@@ -144,9 +171,9 @@ if ($displayMin -gt 0) {
     powercfg /setacvalueindex $scheme SUB_VIDEO VIDEOIDLE $displaySecs
     powercfg /setactive SCHEME_CURRENT
     $state.ours.display_off_ac = $displaySecs
-} else {
-    $state.ours.display_off_ac = $null
 }
+# 0 = leave as is: a value set by an earlier install stays recorded, so
+# uninstall still puts the original back.
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 # Plain UTF-8 without a BOM.
 [IO.File]::WriteAllText($StateFile, ($state | ConvertTo-Json -Depth 4))
