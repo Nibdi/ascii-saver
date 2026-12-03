@@ -54,6 +54,7 @@ impl Platform {
 pub struct UiActions {
     pub test: bool,
     pub open_windows_settings: bool,
+    pub browse_folder: bool,
 }
 
 /// Draw every setting. Edits go straight into `c`.
@@ -114,7 +115,7 @@ pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Str
     percent(ui, "Edge fade", "Too-big items: how far in from the margin the fade reaches. 0 for a hard edge.", &mut c.fade_width, 0.5);
 
     ui.separator();
-    let actions = screensaver(ui, c, monitors, platform);
+    let mut actions = screensaver(ui, c, monitors, platform);
 
     ui.separator();
     ui.heading("Advanced");
@@ -125,6 +126,7 @@ pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Str
         if ui.text_edit_singleline(&mut folder).changed() {
             c.folder = PathBuf::from(&folder);
         }
+        actions.browse_folder = ui.button("Browse...").clicked();
     });
     help(ui, "Pictures and videos the screensaver plays.");
     slider(ui, "Picture hold", "Pictures only: seconds each picture stays up.", &mut c.hold_secs, 1.0..=60.0, " s");
@@ -282,5 +284,12 @@ mod tests {
         let has = |s: &str| texts.iter().any(|t| t.contains(s));
         assert!(has("Start after") && has("Blank after") && has("Lock when the screensaver closes"), "{texts:?}");
         assert!(!has("Open Windows screensaver settings"));
+    }
+
+    #[test]
+    fn media_folder_has_browse_button() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(vec![]));
+        assert!(texts.iter().any(|t| t == "Browse..."), "{texts:?}");
     }
 }

@@ -58,6 +58,8 @@ struct Host {
     monitors: Result<Vec<crate::monitor::Monitor>, String>,
     /// Footer note after Save (COSMIC screen-off change).
     note: Option<String>,
+    /// An open folder picker; sends the chosen folder (None = cancelled).
+    folder_pick: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     egui_ctx: egui::Context,
     gfx: Option<Gfx>,
     preview: Option<Preview>,
@@ -104,6 +106,7 @@ pub fn run(path: PathBuf) {
         load_error,
         monitors,
         note: None,
+        folder_pick: None,
         egui_ctx: egui::Context::default(),
         gfx: None,
         preview: None,
@@ -320,6 +323,27 @@ impl Host {
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
             let actions = egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited, monitors, platform)).inner;
+            if actions.browse_folder && self.folder_pick.is_none() {
+                // Own thread: the dialog blocks, and the preview keeps playing.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let start = self.edited.folder.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(rfd::FileDialog::new().set_title("Media folder").set_directory(start).pick_folder());
+                });
+                self.folder_pick = Some(rx);
+            }
+            if let Some(rx) = &self.folder_pick {
+                match rx.try_recv() {
+                    Ok(chosen) => {
+                        if let Some(dir) = chosen {
+                            self.edited.folder = dir;
+                        }
+                        self.folder_pick = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
             if actions.open_windows_settings {
                 if let Err(e) = std::process::Command::new("control.exe").arg("desk.cpl,,@screensaver").spawn() {
                     self.note = Some(format!("Could not open Windows screensaver settings: {e}"));
