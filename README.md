@@ -59,3 +59,9 @@ Logs from the watcher: `~/.cache/ascii-saver/daemon.log`.
 - Example clip in the settings preview: video by Ross Harrison, Pexels
   (see `assets/CREDITS.md`).
 - Font: DejaVu Sans Mono (`assets/DejaVu-LICENSE`).
+
+## Licence
+
+The code is released into the public domain under the Unlicense (see
+`LICENSE`). The bundled example clip and font keep their own licences,
+listed under Credits.
