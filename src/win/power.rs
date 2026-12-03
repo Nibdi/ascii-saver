@@ -28,7 +28,13 @@ pub struct Prev {
 pub struct Ours {
     pub scrnsave: String,
     pub timeout: String,
-    pub display_off_ac: u32,
+    /// None when display-off was left as it was at install: not ours to sync.
+    pub display_off_ac: Option<u32>,
+}
+
+/// install-state.json text; Windows PowerShell may start it with a BOM.
+pub fn parse_state(text: &str) -> Option<State> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 #[derive(Debug, PartialEq)]
@@ -69,7 +75,8 @@ pub fn parse_reg_value(reg_query: &str, name: &str) -> Option<String> {
 pub fn decide_sync(state: Option<&State>, current_ac: u32, target_secs: u32) -> Sync {
     match state {
         None => Sync::NotInstalled,
-        Some(s) if s.ours.display_off_ac != current_ac => Sync::LeaveChanged,
+        Some(s) if s.ours.display_off_ac.is_none() => Sync::NotInstalled,
+        Some(s) if s.ours.display_off_ac != Some(current_ac) => Sync::LeaveChanged,
         Some(_) => Sync::Write(target_secs),
     }
 }
@@ -79,7 +86,7 @@ pub fn decide_sync(state: Option<&State>, current_ac: u32, target_secs: u32) -> 
 #[cfg(windows)]
 pub fn sync_on_save(cfg: &crate::config::Config) -> String {
     let path = crate::config::cache_dir().join("install-state.json");
-    let Some(mut state) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()) else {
+    let Some(mut state) = std::fs::read_to_string(&path).ok().and_then(|t| parse_state(&t)) else {
         return "Saved.".into();
     };
     match try_sync(cfg, &mut state) {
@@ -107,7 +114,7 @@ fn try_sync(cfg: &crate::config::Config, state: &mut State) -> Result<Option<u32
             run("powercfg", &["/setacvalueindex", &state.scheme, "SUB_VIDEO", "VIDEOIDLE", &secs.to_string()])?;
             // Re-apply the active scheme so a change to it takes effect now.
             run("powercfg", &["/setactive", "SCHEME_CURRENT"])?;
-            state.ours.display_off_ac = secs;
+            state.ours.display_off_ac = Some(secs);
             Ok(Some(secs))
         }
         _ => Ok(None),
@@ -150,7 +157,7 @@ mod tests {
             version: 1,
             scheme: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
             prev: Prev { scrnsave: String::new(), active: "1".into(), timeout: "600".into(), display_off_ac: 600 },
-            ours: Ours { scrnsave: r"C:\x\ascii-saver.scr".into(), timeout: "300".into(), display_off_ac: ours_ac },
+            ours: Ours { scrnsave: r"C:\x\ascii-saver.scr".into(), timeout: "300".into(), display_off_ac: Some(ours_ac) },
         }
     }
 
@@ -197,8 +204,23 @@ mod tests {
     fn state_round_trips_as_json() {
         let json = r#"{"version":1,"scheme":"g","prev":{"scrnsave":"","active":"1","timeout":"600","display_off_ac":600},"ours":{"scrnsave":"C:\\a.scr","timeout":"300","display_off_ac":2100}}"#;
         let s: State = serde_json::from_str(json).unwrap();
-        assert_eq!(s.ours.display_off_ac, 2100);
+        assert_eq!(s.ours.display_off_ac, Some(2100));
         let back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn display_off_left_at_install_is_not_synced() {
+        let mut s = state(2100);
+        s.ours.display_off_ac = None;
+        assert_eq!(decide_sync(Some(&s), 2100, 3900), Sync::NotInstalled);
+    }
+
+    #[test]
+    fn state_with_bom_and_null_display_off_parses() {
+        let json = "\u{feff}{\"version\":1,\"scheme\":\"g\",\"prev\":{\"scrnsave\":\"\",\"active\":\"\",\"timeout\":\"\",\"display_off_ac\":600},\"ours\":{\"scrnsave\":\"a\",\"timeout\":\"300\",\"display_off_ac\":null}}";
+        let s = parse_state(json).expect("parses");
+        assert_eq!(s.ours.display_off_ac, None);
+        assert!(parse_state("not json").is_none());
     }
 }
