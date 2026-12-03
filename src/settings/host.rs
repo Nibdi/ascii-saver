@@ -453,7 +453,10 @@ impl Host {
     fn init_gfx(&mut self, el: &ActiveEventLoop) -> Gfx {
         let attrs = Window::default_attributes()
             .with_title("ASCII Saver Settings")
-            .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0));
+            .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0))
+            // Windows shows a new window white until its first frame:
+            // start hidden, draw once, then show (see resumed).
+            .with_visible(!cfg!(windows));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone()).expect("create surface");
@@ -507,6 +510,13 @@ impl ApplicationHandler for Host {
         if self.gfx.is_none() {
             let gfx = self.init_gfx(el);
             self.gfx = Some(gfx);
+            if cfg!(windows) {
+                // Draw directly: a hidden window may get no paint messages.
+                self.frame();
+                if let Some(gfx) = &self.gfx {
+                    gfx.window.set_visible(true);
+                }
+            }
         }
     }
 
