@@ -60,6 +60,11 @@ fn watch_loop(
         let mut cmd = make();
         cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
         match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Not installed: retrying would only fill the log.
+                eprintln!("daemon: busctl not found; D-Bus inhibitors (games, some video players) are not watched, only Wayland ones");
+                return;
+            }
             Err(e) => eprintln!("daemon: cannot watch D-Bus inhibitors (busctl: {e}); only Wayland inhibitors count for now"),
             Ok(mut child) => {
                 eprintln!("daemon: watching D-Bus inhibitors");
@@ -138,6 +143,17 @@ mod tests {
         watch_loop(fake_busctl(inhibit_line()), tx, Duration::from_millis(10), Some(2));
         let got: Vec<bool> = rx.try_iter().collect();
         assert_eq!(got, vec![true, false, true, false]);
+    }
+
+    #[test]
+    fn missing_busctl_gives_up_at_once() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            watch_loop(|| std::process::Command::new("/nonexistent/busctl"), tx, Duration::from_millis(10), None);
+            let _ = done_tx.send(());
+        });
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok(), "kept retrying a missing busctl");
     }
 
     #[test]
