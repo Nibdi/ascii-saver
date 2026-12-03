@@ -119,8 +119,34 @@ impl Default for Config {
     }
 }
 
+/// Where config, cache and the home folder (for `~`) live on this system.
+#[derive(Debug, PartialEq)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub config: PathBuf,
+    pub cache: PathBuf,
+}
+
+/// Linux: ~/.config and ~/.cache. Windows: %APPDATA% and %LOCALAPPDATA%,
+/// falling back to the usual folders under %USERPROFILE%.
+pub fn paths_from(env: impl Fn(&str) -> Option<String>, windows: bool) -> Paths {
+    if windows {
+        let home = PathBuf::from(env("USERPROFILE").unwrap_or_else(|| r"C:\".to_string()));
+        let roaming = env("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        let local = env("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Local"));
+        Paths { config: roaming.join("ascii-saver").join("config.toml"), cache: local.join("ascii-saver"), home }
+    } else {
+        let home = PathBuf::from(env("HOME").unwrap_or_else(|| "/".to_string()));
+        Paths { config: home.join(".config/ascii-saver/config.toml"), cache: home.join(".cache/ascii-saver"), home }
+    }
+}
+
+fn paths() -> Paths {
+    paths_from(|k| std::env::var(k).ok(), cfg!(windows))
+}
+
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+    paths().home
 }
 
 fn expand_tilde(p: &Path) -> PathBuf {
@@ -206,11 +232,11 @@ pub fn normalized(c: &Config) -> Config {
 }
 
 pub fn default_config_path() -> PathBuf {
-    home().join(".config/ascii-saver/config.toml")
+    paths().config
 }
 
 pub fn cache_dir() -> PathBuf {
-    home().join(".cache/ascii-saver")
+    paths().cache
 }
 
 #[cfg(test)]
@@ -364,6 +390,37 @@ mod tests {
         let back = load_raw(&p).unwrap();
         assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&c).unwrap());
         assert!(!dir.path().join("sub/c.toml.tmp").exists());
+    }
+
+    fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn linux_paths_unchanged() {
+        let p = paths_from(env_of(&[("HOME", "/h")]), false);
+        assert_eq!(p.home, PathBuf::from("/h"));
+        assert_eq!(p.config, PathBuf::from("/h/.config/ascii-saver/config.toml"));
+        assert_eq!(p.cache, PathBuf::from("/h/.cache/ascii-saver"));
+    }
+
+    #[test]
+    fn windows_paths() {
+        let p = paths_from(
+            env_of(&[("APPDATA", r"C:\U\A\Roaming"), ("LOCALAPPDATA", r"C:\U\A\Local"), ("USERPROFILE", r"C:\U")]),
+            true,
+        );
+        assert_eq!(p.home, PathBuf::from(r"C:\U"));
+        assert_eq!(p.config, PathBuf::from(r"C:\U\A\Roaming").join("ascii-saver").join("config.toml"));
+        assert_eq!(p.cache, PathBuf::from(r"C:\U\A\Local").join("ascii-saver"));
+    }
+
+    #[test]
+    fn windows_missing_env_falls_back_to_userprofile() {
+        let p = paths_from(env_of(&[("USERPROFILE", r"C:\U")]), true);
+        let home = PathBuf::from(r"C:\U");
+        assert_eq!(p.config, home.join("AppData").join("Roaming").join("ascii-saver").join("config.toml"));
+        assert_eq!(p.cache, home.join("AppData").join("Local").join("ascii-saver"));
     }
 
     #[test]
