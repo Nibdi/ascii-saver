@@ -1,7 +1,7 @@
 # ASCII Saver
 
 A glowing ASCII-art screensaver for Linux Wayland desktops (COSMIC, KDE Plasma,
-Sway, Hyprland, niri and others; not GNOME or X11).
+Sway, Hyprland, niri and others; not GNOME or X11) and Windows 10/11.
 It turns pictures and short videos, ideally a subject on a black background,
 into coloured letters with a soft glow, and plays them as a screensaver.
 
@@ -31,6 +31,7 @@ cached.
 | KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
 | GNOME | not supported (no layer shell or idle notify) |
 | X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
+| Windows 10/11 | runs under Proton/Wine; first test on real Windows pending (see [Windows](#windows)) |
 
 Notes for desktops other than COSMIC:
 
@@ -70,6 +71,44 @@ Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 Stops it, removes the program and both menu entries, and on COSMIC puts the
 screen-off time back to what it was before install. Settings
 (`~/.config/ascii-saver`) and the video cache (`~/.cache/ascii-saver`) are kept.
+
+## Windows
+
+On Windows it is a normal Windows screensaver (`.scr`): Windows decides when
+it starts, holds it off for videos and games, and handles the lock.
+
+**Install**
+
+1. Download `ascii-saver-windows.zip` from Releases and unzip it.
+2. Run `install.cmd`. If SmartScreen warns about an unknown app, click
+   "More info", then "Run anyway" (the program is not code-signed).
+3. Answer the prompts:
+   - **ffmpeg:** needed for videos, pictures work without it. If it is
+     missing, the installer offers to install it with winget. Saying no
+     continues the install; videos are skipped until ffmpeg is there.
+   - **Screensaver wait time:** minutes without input before it starts
+     (suggested 5).
+   - **Display off:** minutes before the display turns off (suggested wait
+     time + 30 min of screensaver). Saving in ASCII Saver Settings later keeps
+     this in step with "Blank after", unless you change it yourself in Windows.
+
+   For each: Enter keeps the suggestion, a number sets it, 0 leaves it as is.
+   The installer shows the current values first and lists every change at the
+   end.
+
+It installs to `%LOCALAPPDATA%\Programs\ascii-saver`, sets ASCII Saver as
+your screensaver and adds "ASCII Saver Settings" to the Start menu. Put
+pictures and videos in `%USERPROFILE%\Pictures\Screensaver`. Lock on wake is
+Windows' own "On resume, display logon screen" checkbox; the settings window
+has a button that opens that page.
+
+**Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time
+and display-off time from before install, but leaves any of them you changed
+yourself since. Settings (`%APPDATA%\ascii-saver`) and the cache and log
+(`%LOCALAPPDATA%\ascii-saver`) are kept.
+
+**Build from source:** with Rust installed, `cargo build --release`, then run
+`windows\install.cmd` (it picks up `target\release\ascii-saver.exe`).
 
 ## Commands
 
