@@ -318,9 +318,16 @@ impl Host {
                 ui.add_space(8.0);
             }
             let monitors = &self.monitors;
-            let test = egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited, monitors)).inner;
-            if test {
-                match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--saver").spawn()) {
+            let platform = ui::Platform::current();
+            let actions = egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited, monitors, platform)).inner;
+            if actions.open_windows_settings {
+                if let Err(e) = std::process::Command::new("control.exe").arg("desk.cpl,,@screensaver").spawn() {
+                    self.note = Some(format!("Could not open Windows screensaver settings: {e}"));
+                }
+            }
+            if actions.test {
+                let arg = if platform == ui::Platform::Windows { "/s" } else { "--saver" };
+                match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(arg).spawn()) {
                     Ok(_) => self.note = Some("Screensaver started: move the mouse or press a key to close it.".into()),
                     Err(e) => self.note = Some(format!("Could not start the screensaver: {e}")),
                 }

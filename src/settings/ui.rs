@@ -34,9 +34,30 @@ fn whole(ui: &mut Ui, label: &str, text: &str, v: &mut u32, range: std::ops::Ran
     help(ui, text);
 }
 
-/// Draw every setting. Edits go straight into `c`. Returns true when the
-/// "Test screensaver" button was pressed.
-pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> bool {
+/// Which system the settings are for: Windows sets wait time and lock itself.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Platform {
+    #[cfg_attr(windows, allow(dead_code))]
+    Linux,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Windows,
+}
+
+impl Platform {
+    pub fn current() -> Platform {
+        if cfg!(windows) { Platform::Windows } else { Platform::Linux }
+    }
+}
+
+/// Buttons pressed this frame.
+#[derive(Default)]
+pub struct UiActions {
+    pub test: bool,
+    pub open_windows_settings: bool,
+}
+
+/// Draw every setting. Edits go straight into `c`.
+pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
     ui.heading("Look");
     ui.label("Characters (thin to dense)");
     ui.text_edit_singleline(&mut c.ramp);
@@ -93,7 +114,7 @@ pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Str
     percent(ui, "Edge fade", "Too-big items: how far in from the margin the fade reaches. 0 for a hard edge.", &mut c.fade_width, 0.5);
 
     ui.separator();
-    let test = screensaver(ui, c, monitors);
+    let actions = screensaver(ui, c, monitors, platform);
 
     ui.separator();
     ui.heading("Advanced");
@@ -113,16 +134,27 @@ pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Str
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos before the oldest are removed.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
-    test
+    actions
 }
 
-fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> bool {
+fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
+    let mut actions = UiActions::default();
     ui.heading("Screensaver");
     ui.label(RichText::new("Not shown in the preview.").small().weak());
-    slider(ui, "Start after", "Minutes without input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
+    if platform == Platform::Linux {
+        slider(ui, "Start after", "Minutes without input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
+    }
     slider(ui, "Blank after", "Minutes the screensaver draws before it goes black and the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
-    ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
-    help(ui, "Closing it then shows the lock screen and needs your password.");
+    match platform {
+        Platform::Linux => {
+            ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
+            help(ui, "Closing it then shows the lock screen and needs your password.");
+        }
+        Platform::Windows => {
+            actions.open_windows_settings = ui.button("Open Windows screensaver settings").clicked();
+            help(ui, "Wait time and lock are set there.");
+        }
+    }
     ui.checkbox(&mut c.blank_other_outputs, "Black out monitors without the screensaver");
     help(ui, "Off leaves those monitors showing the desktop.");
 
@@ -161,9 +193,9 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
         }
     }
     help(ui, "Ticked monitors show the screensaver. With every monitor ticked, monitors added later show it too.");
-    let test = ui.button("Test screensaver").clicked();
+    actions.test = ui.button("Test screensaver").clicked();
     help(ui, "Starts it now. Move the mouse or press a key to close it. Never locks.");
-    test
+    actions
 }
 
 #[cfg(test)]
@@ -176,13 +208,17 @@ mod tests {
 
     /// Lay the settings out in a tall virtual screen; return all drawn text.
     fn draw(c: &mut Config, monitors: &Result<Vec<Monitor>, String>) -> (Vec<String>, ()) {
+        draw_on(c, monitors, Platform::Linux)
+    }
+
+    fn draw_on(c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> (Vec<String>, ()) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            settings(ui, c, monitors);
+            settings(ui, c, monitors, platform);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -219,5 +255,32 @@ mod tests {
         let mut c = Config::default();
         let (texts, _) = draw(&mut c, &Err("no Wayland display".into()));
         assert!(texts.iter().any(|t| t.contains("Could not list monitors: no Wayland display")));
+    }
+
+    #[test]
+    fn windows_section_hides_start_and_lock() {
+        let mut c = Config::default();
+        let (texts, _) = draw_on(&mut c, &Ok(vec![monitor("Display1", "Display1")]), Platform::Windows);
+        let has = |s: &str| texts.iter().any(|t| t.contains(s));
+        assert!(!has("Start after"), "{texts:?}");
+        assert!(!has("Lock when the screensaver closes"));
+        assert!(has("Blank after") && has("Test screensaver"));
+    }
+
+    #[test]
+    fn windows_section_has_settings_button() {
+        let mut c = Config::default();
+        let (texts, _) = draw_on(&mut c, &Ok(vec![]), Platform::Windows);
+        assert!(texts.iter().any(|t| t == "Open Windows screensaver settings"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("Wait time and lock are set there.")));
+    }
+
+    #[test]
+    fn linux_section_unchanged() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(vec![]));
+        let has = |s: &str| texts.iter().any(|t| t.contains(s));
+        assert!(has("Start after") && has("Blank after") && has("Lock when the screensaver closes"), "{texts:?}");
+        assert!(!has("Open Windows screensaver settings"));
     }
 }
