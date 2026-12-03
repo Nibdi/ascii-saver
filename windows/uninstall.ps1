@@ -23,7 +23,11 @@ function Update-ScreenSaverSession($active, $timeoutSecs) {
 # plain "ascii-saver" in the process list).
 function Stop-AsciiSaver {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
-    Stop-AsciiSaver
+    Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
+function Update-ScreenSaverSecure($on) {
+    [AsciiSaver.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
 }
 
 function Get-RegValue($name) {
@@ -56,13 +60,17 @@ Write-Host 'ASCII Saver uninstall'
 Write-Host '====================='
 Write-Host ''
 
-Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-AsciiSaver
 
 if (Test-Path $StateFile) {
     $state = (Get-Content -Raw -Encoding UTF8 $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
     Write-Host 'Settings:'
     Restore-RegValue 'SCRNSAVE.EXE' $state.prev.scrnsave $state.ours.scrnsave 'Screensaver'
     Restore-RegValue 'ScreenSaveTimeOut' $state.prev.timeout $state.ours.timeout 'Screensaver wait time'
+    if ("$($state.ours.secure)" -ne '') {
+        Restore-RegValue 'ScreenSaverIsSecure' "$($state.prev.secure)" $state.ours.secure 'Lock screen when it closes'
+        Update-ScreenSaverSecure ([int]("0" + (Get-RegValue 'ScreenSaverIsSecure')))
+    }
     # ScreenSaveActive follows the screensaver: only when ours was put back.
     if ((Get-RegValue 'SCRNSAVE.EXE') -eq $state.prev.scrnsave -and $state.prev.active -ne '') {
         Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value $state.prev.active
@@ -82,7 +90,9 @@ if (Test-Path $StateFile) {
     Remove-Item -Force $StateFile
 } else {
     Write-Host "No install record found ($StateFile), so the old values cannot be put back."
-    if ((Get-RegValue 'SCRNSAVE.EXE') -like '*ascii*saver*.scr') {
+    $cur = Get-RegValue 'SCRNSAVE.EXE'
+    # Install writes the 8.3 short path, e.g. ...\ASCII-~1\ASCII-~1.SCR
+    if ($cur -like '*ascii*saver*.scr' -or $cur -like '*\ASCII-~*\ASCII-~*.SCR') {
         # Do not leave Windows pointing at a screensaver that is about to be deleted.
         Remove-ItemProperty -Path $DesktopKey -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue
         Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value '0'

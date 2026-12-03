@@ -91,19 +91,22 @@ it starts, holds it off for videos and games, and handles the lock.
    - **Display off:** minutes before the display turns off (suggested wait
      time + 30 min of screensaver). Saving in ASCII Saver Settings later keeps
      this in step with "Blank after", unless you change it yourself in Windows.
+   - **Lock screen:** whether closing the screensaver shows the lock screen
+     (Enter keeps what you have now).
 
-   For each: Enter keeps the suggestion, a number sets it, 0 leaves it as is.
+   For the times: Enter keeps the suggestion, a number sets it, 0 leaves it as is.
    The installer shows the current values first and lists every change at the
    end.
 
 It installs to `%LOCALAPPDATA%\Programs\ascii-saver`, sets ASCII Saver as
 your screensaver and adds "ASCII Saver Settings" to the Start menu. Put
-pictures and videos in `%USERPROFILE%\Pictures\Screensaver`. Lock on wake is
-Windows' own "On resume, display logon screen" checkbox; the settings window
+pictures and videos in `%USERPROFILE%\Pictures\Screensaver` (created by the
+installer; until it has files, the built-in example plays). Wait time and lock
+can be changed later in Windows' own screensaver settings; the settings window
 has a button that opens that page.
 
-**Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time
-and display-off time from before install, but leaves any of them you changed
+**Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time,
+display-off time and lock setting from before install, but leaves any of them you changed
 yourself since. Settings (`%APPDATA%\ascii-saver`) and the cache and log
 (`%LOCALAPPDATA%\ascii-saver`) are kept.
 

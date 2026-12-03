@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\ascii-saver'
 $Scr        = Join-Path $InstallDir 'ascii-saver.scr'
+$Exe        = Join-Path $InstallDir 'ascii-saver.exe'
+$MediaDir   = Join-Path $env:USERPROFILE 'Pictures\Screensaver'
 $CacheDir   = Join-Path $env:LOCALAPPDATA 'ascii-saver'
 $StateFile  = Join-Path $CacheDir 'install-state.json'
 $ConfigFile = Join-Path $env:APPDATA 'ascii-saver\config.toml'
@@ -26,7 +28,12 @@ function Update-ScreenSaverSession($active, $timeoutSecs) {
 # plain "ascii-saver" in the process list).
 function Stop-AsciiSaver {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
-    Stop-AsciiSaver
+    Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
+# Lock on close (ScreenSaverIsSecure): 0x77 = SPI_SETSCREENSAVESECURE.
+function Update-ScreenSaverSecure($on) {
+    [AsciiSaver.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
 }
 
 function Get-RegValue($name) {
@@ -83,12 +90,18 @@ if (-not (Test-Path $source)) {
     Write-Host "ascii-saver.scr was not found next to this script. Download the release zip, or build with: cargo build --release"
     exit 1
 }
-Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-AsciiSaver
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Force $source $Scr
 # A downloaded zip marks files as from the internet; Windows may then warn
 # each time the screensaver starts.
 Unblock-File -Path $Scr -ErrorAction SilentlyContinue
+# Windows always starts a .scr with /s, even from a shortcut, so the Start
+# menu entry needs an .exe name. A hard link is the same file, no extra space.
+Remove-Item -Force -ErrorAction SilentlyContinue $Exe
+try { New-Item -ItemType HardLink -Path $Exe -Target $Scr | Out-Null }
+catch { Copy-Item -Force $Scr $Exe }
+New-Item -ItemType Directory -Force -Path $MediaDir | Out-Null
 Write-Host "Copied the screensaver to $Scr"
 Write-Host ''
 
@@ -130,19 +143,25 @@ $nowScr     = Get-RegValue 'SCRNSAVE.EXE'
 $nowActive  = Get-RegValue 'ScreenSaveActive'
 $nowTimeout = Get-RegValue 'ScreenSaveTimeOut'
 $nowDisplay = Get-DisplayOffAc $scheme
+$nowSecure  = Get-RegValue 'ScreenSaverIsSecure'
 if ($null -eq $state) {
     $state = [ordered]@{
         version = 1
         scheme  = $scheme
-        prev    = [ordered]@{ scrnsave = $nowScr; active = $nowActive; timeout = $nowTimeout; display_off_ac = $nowDisplay }
-        ours    = [ordered]@{ scrnsave = ''; timeout = ''; display_off_ac = $null }
+        prev    = [ordered]@{ scrnsave = $nowScr; active = $nowActive; timeout = $nowTimeout; display_off_ac = $nowDisplay; secure = $nowSecure }
+        ours    = [ordered]@{ scrnsave = ''; timeout = ''; display_off_ac = $null; secure = '' }
     }
+} elseif ($null -eq $state.prev.secure) {
+    # Saved by an install from before the lock question.
+    $state.prev | Add-Member -NotePropertyName secure -NotePropertyValue $nowSecure
+    $state.ours | Add-Member -NotePropertyName secure -NotePropertyValue ''
 }
 
 # 4. Timings: say what will change, show the current value, let the user choose.
-Write-Host 'This install changes two Windows settings for your user:'
+Write-Host 'This install changes three Windows settings for your user:'
 Write-Host '  - the screensaver wait time (Windows screensaver settings)'
 Write-Host '  - when the display turns off (power plan, when plugged in)'
+Write-Host '  - whether the lock screen shows when the screensaver closes'
 Write-Host 'Uninstall puts back the values you have now.'
 Write-Host ''
 Write-Host "Screensaver wait time. Now: $(Format-Minutes $nowTimeout)."
@@ -156,6 +175,12 @@ Write-Host "Display off. Now: $(Format-Minutes $nowDisplay). Suggested: wait tim
 Write-Host '(Saving in ASCII Saver Settings keeps this in step with "Blank after".)'
 $displayMin = Ask-Minutes 'Minutes without input before the display turns off' $suggestDisplay
 Write-Host ''
+$lockNow = ($nowSecure -eq '1')
+if ($lockNow) { $lockHint = '[Y/n]'; $lockWord = 'on' } else { $lockHint = '[y/N]'; $lockWord = 'off' }
+Write-Host "Lock screen when the screensaver closes (needs your password or PIN). Now: $lockWord."
+$a = Read-Host "Show the lock screen when it closes? $lockHint"
+if ($a -match '^[Yy]') { $lock = $true } elseif ($a -match '^[Nn]') { $lock = $false } else { $lock = $lockNow }
+Write-Host ''
 
 # 5. Apply.
 $shortScr = $Scr
@@ -164,6 +189,10 @@ Set-ItemProperty -Path $DesktopKey -Name 'SCRNSAVE.EXE' -Value $shortScr
 Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value '1'
 Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveTimeOut' -Value ([string]$waitSecs)
 Update-ScreenSaverSession 1 $waitSecs
+if ($lock) { $secure = '1' } else { $secure = '0' }
+Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaverIsSecure' -Value $secure
+Update-ScreenSaverSecure ([int]$secure)
+$state.ours.secure = $secure
 $state.ours.scrnsave = $shortScr
 $state.ours.timeout = [string]$waitSecs
 if ($displayMin -gt 0) {
@@ -181,7 +210,7 @@ New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 # 6. Start menu shortcut to the settings.
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($Shortcut)
-$lnk.TargetPath = $Scr
+$lnk.TargetPath = $Exe
 $lnk.Arguments = '/c'
 $lnk.WorkingDirectory = $InstallDir
 $lnk.Description = 'ASCII Saver settings'
@@ -193,10 +222,11 @@ Write-Host "  - Screensaver: ASCII Saver ($Scr)"
 Write-Host "  - Screensaver wait time: $(Format-Minutes $waitSecs)"
 if ($displayMin -gt 0) { Write-Host "  - Display off after: $displayMin min (power plan $scheme)" }
 else { Write-Host '  - Display off: left as it was' }
+if ($lock) { Write-Host '  - Lock screen when it closes: on' } else { Write-Host '  - Lock screen when it closes: off' }
 Write-Host "  - Start menu: ASCII Saver Settings"
 Write-Host "  - $ffmpegNote"
 Write-Host ''
-Write-Host "Your pictures and videos go in $env:USERPROFILE\Pictures\Screensaver"
+Write-Host "Your pictures and videos go in $MediaDir (until then it plays a built-in example)"
 Write-Host "Settings are saved in $ConfigFile"
-Write-Host 'Lock on wake is set in Windows screensaver settings ("On resume, display logon screen").'
+Write-Host 'Change the wait time or lock later in Windows screensaver settings (button in ASCII Saver Settings).'
 Write-Host 'Run uninstall.cmd to undo all of this.'

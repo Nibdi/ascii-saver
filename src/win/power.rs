@@ -21,6 +21,9 @@ pub struct Prev {
     pub active: String,
     pub timeout: String,
     pub display_off_ac: u32,
+    /// ScreenSaverIsSecure (lock on close); "" = not set. Kept through Save.
+    #[serde(default)]
+    pub secure: String,
 }
 
 /// Values the installer (or the last Save) set.
@@ -30,6 +33,8 @@ pub struct Ours {
     pub timeout: String,
     /// None when display-off was left as it was at install: not ours to sync.
     pub display_off_ac: Option<u32>,
+    #[serde(default)]
+    pub secure: String,
 }
 
 /// install-state.json text; Windows PowerShell may start it with a BOM.
@@ -174,8 +179,8 @@ mod tests {
         State {
             version: 1,
             scheme: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
-            prev: Prev { scrnsave: String::new(), active: "1".into(), timeout: "600".into(), display_off_ac: 600 },
-            ours: Ours { scrnsave: r"C:\x\ascii-saver.scr".into(), timeout: "300".into(), display_off_ac: Some(ours_ac) },
+            prev: Prev { scrnsave: String::new(), active: "1".into(), timeout: "600".into(), display_off_ac: 600, secure: String::new() },
+            ours: Ours { scrnsave: r"C:\x\ascii-saver.scr".into(), timeout: "300".into(), display_off_ac: Some(ours_ac), secure: String::new() },
         }
     }
 
@@ -254,5 +259,16 @@ mod tests {
         let out = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\r\n";
         assert_eq!(parse_scheme_guid(out).as_deref(), Some(G));
         assert_eq!(parse_scheme_guid("Energischema-GUID: (none)"), None);
+    }
+
+    #[test]
+    fn lock_choice_survives_a_save() {
+        let json = r#"{"version":1,"scheme":"g","prev":{"scrnsave":"","active":"1","timeout":"","display_off_ac":300,"secure":"0"},"ours":{"scrnsave":"a","timeout":"180","display_off_ac":1980,"secure":"1"}}"#;
+        let s = parse_state(json).unwrap();
+        let back = serde_json::to_string(&s).unwrap();
+        assert!(back.contains(r#""secure":"0""#) && back.contains(r#""secure":"1""#), "{back}");
+        // Files written before the lock prompt existed still parse.
+        let old = r#"{"version":1,"scheme":"g","prev":{"scrnsave":"","active":"1","timeout":"","display_off_ac":300},"ours":{"scrnsave":"a","timeout":"180","display_off_ac":1980}}"#;
+        assert_eq!(parse_state(old).unwrap().ours.secure, "");
     }
 }
