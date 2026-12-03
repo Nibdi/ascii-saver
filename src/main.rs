@@ -11,6 +11,7 @@ mod debounce;
 mod dismiss;
 mod example;
 mod grid;
+mod logfile;
 mod media;
 mod monitor;
 mod platform;
@@ -116,7 +117,10 @@ fn log_to_file() {
     use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let dir = config::cache_dir();
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(f) = std::fs::File::create(dir.join("ascii-saver.log")) {
+    if let Ok(mut f) = logfile::open_log(&dir.join("ascii-saver.log"), 1024 * 1024) {
+        use std::io::Write;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let _ = writeln!(f, "--- start: {} (pid {})", args.join(" "), std::process::id());
         let h = f.into_raw_handle();
         // SAFETY: h is a valid file handle that stays open for the process.
         unsafe {

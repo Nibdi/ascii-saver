@@ -42,6 +42,15 @@ pub fn scan(folder: &Path) -> Vec<MediaItem> {
     items
 }
 
+/// The folder's items, or the bundled example when there are none, so the
+/// screensaver never sits on a black screen.
+pub fn with_fallback(items: Vec<MediaItem>, example: Option<&Path>) -> Vec<MediaItem> {
+    match example {
+        Some(ex) if items.is_empty() => vec![MediaItem { path: ex.to_path_buf(), kind: MediaKind::Video }],
+        _ => items,
+    }
+}
+
 /// Decode a picture, applying its EXIF orientation (phone photos).
 pub fn load_image(path: &Path) -> Result<image::RgbImage, String> {
     use image::ImageDecoder;
@@ -125,5 +134,15 @@ mod tests {
                 MediaItem { path: d.join("b.mp4"), kind: MediaKind::Video },
             ]
         );
+    }
+
+    #[test]
+    fn empty_folder_falls_back_to_example() {
+        let ex = std::path::Path::new("/cache/example.mp4");
+        let got = with_fallback(Vec::new(), Some(ex));
+        assert_eq!(got, vec![MediaItem { path: ex.to_path_buf(), kind: MediaKind::Video }]);
+        let own = vec![MediaItem { path: "/m/a.png".into(), kind: MediaKind::Image }];
+        assert_eq!(with_fallback(own.clone(), Some(ex)), own);
+        assert!(with_fallback(Vec::new(), None).is_empty());
     }
 }
