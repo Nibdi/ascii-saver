@@ -87,13 +87,22 @@ pub fn run(path: PathBuf) {
         }
     };
     let now = Instant::now();
+    let monitors = crate::platform::list_monitors();
+    match &monitors {
+        Ok(list) => {
+            for m in list {
+                eprintln!("settings: monitor \"{}\" ({} {}x{})", m.id, m.connector, m.width, m.height);
+            }
+        }
+        Err(e) => eprintln!("settings: could not list monitors: {e}"),
+    }
     let mut host = Host {
         path,
         edited: cfg.clone(),
         saved: cfg.clone(),
         prev: cfg,
         load_error,
-        monitors: crate::platform::list_monitors(),
+        monitors,
         note: None,
         egui_ctx: egui::Context::default(),
         gfx: None,

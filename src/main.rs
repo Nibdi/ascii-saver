@@ -26,6 +26,8 @@ mod show;
 mod video;
 #[cfg(target_os = "linux")]
 mod wl;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win;
 
 fn main() {
     #[cfg(windows)]

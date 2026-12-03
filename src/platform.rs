@@ -8,8 +8,10 @@ use crate::monitor::Monitor;
 pub fn list_monitors() -> Result<Vec<Monitor>, String> {
     #[cfg(target_os = "linux")]
     return crate::wl::list_outputs();
-    #[cfg(not(target_os = "linux"))]
-    return Err("not yet".into());
+    #[cfg(windows)]
+    return crate::win::monitors::list();
+    #[cfg(not(any(target_os = "linux", windows)))]
+    return Err("monitor list not supported here".into());
 }
 
 /// The note shown after Save (Linux: keeps COSMIC's screen-off in step).
