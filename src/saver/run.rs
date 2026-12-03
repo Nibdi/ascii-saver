@@ -2,7 +2,7 @@
 //! play the animation, the others are cleared to black once. Any real input
 //! closes it.
 
-use super::dismiss::Dismiss;
+use crate::dismiss::Dismiss;
 use crate::anim::Instance;
 use crate::config::{self, Config};
 use crate::daemon::watch::NORMAL_CLOSE;

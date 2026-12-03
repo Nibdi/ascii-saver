@@ -2,7 +2,7 @@
 
 use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
-use crate::wl::Monitor;
+use crate::monitor::Monitor;
 use egui::{RichText, Slider, Ui};
 use std::path::PathBuf;
 

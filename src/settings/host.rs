@@ -55,7 +55,7 @@ struct Host {
     saved: Config,
     prev: Config,
     load_error: Option<String>,
-    monitors: Result<Vec<crate::wl::Monitor>, String>,
+    monitors: Result<Vec<crate::monitor::Monitor>, String>,
     /// Footer note after Save (COSMIC screen-off change).
     note: Option<String>,
     egui_ctx: egui::Context,
@@ -93,7 +93,7 @@ pub fn run(path: PathBuf) {
         saved: cfg.clone(),
         prev: cfg,
         load_error,
-        monitors: crate::wl::list_outputs(),
+        monitors: crate::platform::list_monitors(),
         note: None,
         egui_ctx: egui::Context::default(),
         gfx: None,
@@ -323,15 +323,7 @@ impl Host {
                 Ok(()) => {
                     self.saved = self.edited.clone();
                     self.load_error = None;
-                    let ms = config::normalized(&self.edited).screen_off_ms();
-                    self.note = match crate::screen_off::sync(&crate::screen_off::cosmic_file(), &crate::screen_off::orig_file(), ms) {
-                        Ok(true) => Some(format!("Saved. COSMIC screen-off set to {} min.", ms / 60_000)),
-                        Ok(false) if !crate::screen_off::cosmic_file().exists() => {
-                            Some(format!("Saved. {}", crate::screen_off::not_cosmic_note(ms)))
-                        }
-                        Ok(false) => Some("Saved.".into()),
-                        Err(e) => Some(format!("Saved, but COSMIC screen-off could not be updated: {e}")),
-                    };
+                    self.note = crate::platform::after_save(&config::normalized(&self.edited));
                 }
                 Err(e) => self.load_error = Some(format!("could not save: {e}")),
             },

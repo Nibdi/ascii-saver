@@ -56,6 +56,7 @@ impl Config {
     }
 
     /// Screen-off time that leaves the screensaver its full run, in ms.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn screen_off_ms(&self) -> u64 {
         ((self.idle_minutes + self.saver_minutes) * 60_000.0).round() as u64
     }

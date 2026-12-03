@@ -7,16 +7,7 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output;
 use wayland_client::{Connection, QueueHandle};
 
-/// A connected monitor.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Monitor {
-    /// "make model", used in `saver_outputs`.
-    pub id: String,
-    /// Connector name, like DP-4 (may be empty).
-    pub connector: String,
-    pub width: u32,
-    pub height: u32,
-}
+pub use crate::monitor::Monitor;
 
 /// The id used in the config for a monitor.
 pub fn monitor_id(info: &OutputInfo) -> String {
