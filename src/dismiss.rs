@@ -35,6 +35,13 @@ impl Dismiss {
         }
     }
 
+    /// Start over: the next pointer position is the new resting point (used
+    /// while windows are still moving into place).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn forget_anchor(&mut self) {
+        self.anchor = None;
+    }
+
     /// A key, button or scroll. True after the grace period.
     pub fn press(&mut self, now: Instant) -> bool {
         self.settled(now)
@@ -79,5 +86,15 @@ mod tests {
         let t = Instant::now();
         let mut d = Dismiss::new(t);
         assert!(d.press(at(t, 600)));
+    }
+
+    #[test]
+    fn forget_anchor_starts_over() {
+        let t = Instant::now();
+        let mut d = Dismiss::new(t);
+        assert!(!d.pointer(at(t, 600), 0.0, 0.0));
+        d.forget_anchor();
+        assert!(!d.pointer(at(t, 700), 500.0, 500.0), "first point after forgetting is the new anchor");
+        assert!(d.pointer(at(t, 800), 600.0, 500.0));
     }
 }

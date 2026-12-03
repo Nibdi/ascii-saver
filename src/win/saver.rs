@@ -1,0 +1,320 @@
+//! The Windows screensaver (`/s`): one borderless fullscreen window per
+//! monitor. Ticked monitors animate, the rest are drawn black once, the
+//! pointer is hidden, and input closes it (same rules as on Linux).
+
+use super::monitors::{friendly_names, monitor_id};
+use super::plan::{role, screen_point, Role};
+use crate::anim::Instance;
+use crate::config::{self, Config};
+use crate::debounce::Debounce;
+use crate::dismiss::Dismiss;
+use crate::render::atlas::Atlas;
+use crate::render::Renderer;
+use crate::show::Show;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
+
+const FONT: &[u8] = include_bytes!("../../assets/DejaVuSansMono.ttf");
+
+struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+struct Screen {
+    // Field order matters for drop: the surface goes before its window.
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    /// Playback for ticked monitors; None draws black.
+    show: Option<Show>,
+    drawn_black: bool,
+    /// Playback is rebuilt only once the size has settled (Windows resizes a
+    /// new fullscreen window several times).
+    resize_wait: Debounce,
+    window: Arc<Window>,
+    id: String,
+}
+
+struct Saver {
+    // Screens (surfaces) drop before the GPU device.
+    screens: Vec<Screen>,
+    gpu: Option<Gpu>,
+    cfg: Config,
+    dismiss: Dismiss,
+    start: Instant,
+    last_frame: Instant,
+    next_frame: Instant,
+    instances: Vec<Instance>,
+    first_frame_logged: bool,
+    started: bool,
+    /// Last time one of our windows moved, resized or changed focus.
+    unsettled_at: Instant,
+}
+
+/// Input this soon after a window moved, resized or changed focus is ignored:
+/// Windows (and Wine) can send a key event such as Alt as a fullscreen window
+/// takes focus, and pointer positions jump while windows move into place.
+const QUIET_AFTER_CHANGE: Duration = Duration::from_secs(1);
+
+/// Run until input closes it. Returns the exit code.
+pub fn run(cfg: Config) -> i32 {
+    let cache = config::cache_dir();
+    let _ = std::fs::create_dir_all(&cache);
+    let lock = match std::fs::File::create(cache.join("saver.lock")) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("saver: cannot create lock file: {e}");
+            return 1;
+        }
+    };
+    if lock.try_lock().is_err() {
+        eprintln!("saver: already running");
+        return 0;
+    }
+    let event_loop = match EventLoop::new() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("saver: no event loop: {e}");
+            return 1;
+        }
+    };
+    let now = Instant::now();
+    let mut saver = Saver {
+        screens: Vec::new(),
+        gpu: None,
+        cfg,
+        dismiss: Dismiss::new(now),
+        start: now,
+        last_frame: now,
+        next_frame: now,
+        instances: Vec::new(),
+        first_frame_logged: false,
+        started: false,
+        unsettled_at: now,
+    };
+    if let Err(e) = event_loop.run_app(&mut saver) {
+        eprintln!("saver: event loop error: {e}");
+        return 1;
+    }
+    // Surfaces before the device and windows.
+    drop(saver);
+    drop(lock);
+    0
+}
+
+impl Saver {
+    fn frame_period(&self) -> Duration {
+        Duration::from_secs_f64(1.0 / self.cfg.fps_cap.max(1) as f64)
+    }
+
+    fn open_screens(&mut self, el: &ActiveEventLoop) {
+        let friendly = friendly_names();
+        for monitor in el.available_monitors() {
+            let gdi = monitor.name().unwrap_or_default();
+            let id = monitor_id(&gdi, &friendly);
+            let r = role(&self.cfg, &id);
+            if r == Role::Skip {
+                eprintln!("saver: left alone {id}");
+                continue;
+            }
+            // Place the window on its monitor first; fullscreen alone may
+            // leave it on the main monitor (seen under Wine).
+            let attrs = Window::default_attributes()
+                .with_position(monitor.position())
+                .with_inner_size(monitor.size())
+                .with_title("ASCII Saver")
+                .with_decorations(false)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));
+            let window = match el.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(e) => {
+                    eprintln!("saver: cannot open a window on {id}: {e}");
+                    continue;
+                }
+            };
+            window.set_cursor_visible(false);
+            if let Err(e) = self.add_screen(window, id.clone(), r == Role::Animate) {
+                eprintln!("saver: {id}: {e}");
+                continue;
+            }
+            eprintln!("saver: {} {id}", if r == Role::Animate { "animated" } else { "black" });
+        }
+    }
+
+    fn add_screen(&mut self, window: Arc<Window>, id: String, animate: bool) -> Result<(), String> {
+        if self.gpu.is_none() {
+            let instance = wgpu::Instance::default();
+            let probe = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&probe),
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            }))
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
+            drop(probe);
+            self.gpu = Some(Gpu { instance, adapter, device, queue });
+        }
+        let gpu = self.gpu.as_ref().expect("gpu set above");
+        let surface = gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        let mut config = surface.get_default_config(&gpu.adapter, w, h).ok_or("surface not supported")?;
+        let caps = surface.get_capabilities(&gpu.adapter);
+        if let Some(f) = caps.formats.iter().find(|f| f.is_srgb()) {
+            config.format = *f;
+        }
+        config.present_mode = wgpu::PresentMode::Fifo;
+        surface.configure(&gpu.device, &config);
+        let atlas = Atlas::build(FONT, self.cfg.cell_width, self.cfg.cell_height);
+        let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, self.cfg.bloom_strength);
+        let show = animate.then(|| Show::new(&self.cfg, w, h, false));
+        let resize_wait = Debounce::new(Duration::from_millis(300));
+        self.screens.push(Screen { surface, config, renderer, show, drawn_black: false, resize_wait, window, id });
+        Ok(())
+    }
+
+    fn resize(&mut self, idx: usize, w: u32, h: u32) {
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let screen = &mut self.screens[idx];
+        if w == 0 || h == 0 || (screen.config.width == w && screen.config.height == h) {
+            return;
+        }
+        screen.config.width = w;
+        screen.config.height = h;
+        screen.surface.configure(&gpu.device, &screen.config);
+        screen.renderer.resize(&gpu.device, w, h);
+        screen.resize_wait.push(Instant::now(), (w, h));
+        screen.drawn_black = false;
+    }
+
+    fn draw(&mut self, now: Instant) {
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        let t = (now - self.start).as_secs_f32();
+        let blank = t >= self.cfg.saver_minutes * 60.0;
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let mut drew = false;
+        for screen in &mut self.screens {
+            if let Some((w, h)) = screen.resize_wait.poll(now) {
+                let at = screen.window.outer_position().map(|p| format!("{},{}", p.x, p.y)).unwrap_or_else(|_| "?".into());
+                eprintln!("saver: {} is {w}x{h} at {at}", screen.id);
+                if screen.show.is_some() {
+                    screen.show = Some(Show::new(&self.cfg, w, h, false));
+                }
+            }
+            let animated = screen.show.is_some() && !blank;
+            if !animated && screen.drawn_black {
+                continue;
+            }
+            self.instances.clear();
+            let mut offset = [0.0, 0.0];
+            if animated {
+                if let Some(show) = screen.show.as_mut() {
+                    offset = show.frame(&self.cfg, dt, t, &mut self.instances);
+                }
+            } else {
+                screen.drawn_black = true;
+            }
+            let frame = match screen.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+                _ => {
+                    screen.surface.configure(&gpu.device, &screen.config);
+                    screen.drawn_black = false;
+                    continue;
+                }
+            };
+            let view = frame.texture.create_view(&Default::default());
+            screen.renderer.render(&gpu.device, &gpu.queue, &view, &self.instances, offset);
+            screen.window.pre_present_notify();
+            gpu.queue.present(frame);
+            drew = true;
+        }
+        if drew && !self.first_frame_logged {
+            self.first_frame_logged = true;
+            eprintln!("saver: first frame after {} ms", self.start.elapsed().as_millis());
+        }
+    }
+}
+
+impl ApplicationHandler for Saver {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.open_screens(el);
+        if self.screens.is_empty() {
+            eprintln!("saver: no monitor to draw on");
+            el.exit();
+        }
+        self.next_frame = Instant::now();
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let now = Instant::now();
+        let Some(idx) = self.screens.iter().position(|s| s.window.id() == id) else { return };
+        let close: Option<String> = match event {
+            WindowEvent::CloseRequested => Some("a close request".into()),
+            // Synthetic key events are sent for keys held when a window gets
+            // focus; they are not the user pressing anything.
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                let pressed = !is_synthetic && event.state == ElementState::Pressed;
+                if pressed && now.duration_since(self.unsettled_at) < QUIET_AFTER_CHANGE {
+                    eprintln!("saver: ignored a key while windows settle ({:?})", event.logical_key);
+                    None
+                } else {
+                    (pressed && self.dismiss.press(now)).then(|| format!("a key ({:?})", event.logical_key))
+                }
+            }
+            WindowEvent::Focused(_) | WindowEvent::Moved(_) => {
+                self.unsettled_at = now;
+                self.dismiss.forget_anchor();
+                None
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, .. } => self.dismiss.press(now).then(|| "a click".into()),
+            WindowEvent::MouseWheel { .. } => self.dismiss.press(now).then(|| "scrolling".into()),
+            WindowEvent::CursorMoved { .. } if now.duration_since(self.unsettled_at) < QUIET_AFTER_CHANGE => {
+                self.dismiss.forget_anchor();
+                None
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let origin = self.screens[idx].window.inner_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+                let (x, y) = screen_point(origin, (position.x, position.y));
+                self.dismiss.pointer(now, x, y).then(|| format!("the mouse moving to {x:.0},{y:.0}"))
+            }
+            WindowEvent::Resized(size) => {
+                self.unsettled_at = now;
+                self.dismiss.forget_anchor();
+                self.resize(idx, size.width, size.height);
+                None
+            }
+            _ => None,
+        };
+        if let Some(why) = close {
+            eprintln!("saver: closed by {why} after {:.1} s", self.start.elapsed().as_secs_f32());
+            el.exit();
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        if now >= self.next_frame {
+            self.draw(now);
+            self.next_frame += self.frame_period();
+            if self.next_frame < now {
+                self.next_frame = now + self.frame_period();
+            }
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+}

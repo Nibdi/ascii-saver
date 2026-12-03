@@ -126,9 +126,11 @@ fn log_to_file() {
     }
 }
 
-/// Windows: run the screensaver (filled in by the Windows saver task).
+/// Windows: run the screensaver.
 #[cfg(windows)]
 fn windows_saver() -> i32 {
-    eprintln!("the Windows screensaver is not built yet");
-    1
+    let cfg = config::load_or_create(&config::default_config_path());
+    let code = win::saver::run(cfg);
+    eprintln!("saver: exiting with {code}");
+    code
 }
