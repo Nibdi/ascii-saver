@@ -31,7 +31,7 @@ cached.
 | KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
 | GNOME | not supported (no layer shell or idle notify) |
 | X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
-| Windows 10/11 | runs under Proton/Wine; first test on real Windows pending (see [Windows](#windows)) |
+| Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock (see [Windows](#windows)); Windows 10 untested |
 
 Notes for desktops other than COSMIC:
 
