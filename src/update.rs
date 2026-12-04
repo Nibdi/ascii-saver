@@ -5,6 +5,9 @@ use std::process::Command;
 
 const RELEASE_API: &str = "https://api.github.com/repos/Nibdi/asciiglow/releases/latest";
 
+/// Release links must point into this repo before they are opened in a browser.
+const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
+
 /// The version this binary was built from, e.g. "0.2.0".
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
@@ -44,10 +47,11 @@ pub fn parse_latest(json: &str) -> Result<Release, String> {
     let tag = value.get("tag_name").and_then(|v| v.as_str());
     let url = value.get("html_url").and_then(|v| v.as_str());
     match (tag, url) {
-        (Some(tag), Some(url)) => Ok(Release {
+        (Some(tag), Some(url)) if url.starts_with(RELEASE_URL_PREFIX) => Ok(Release {
             version: tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_string(),
             url: url.to_string(),
         }),
+        (Some(_), Some(_)) => Err("unexpected answer from GitHub".to_string()),
         _ => Err(value
             .get("message")
             .and_then(|m| m.as_str())
@@ -74,6 +78,16 @@ pub fn status_from(result: Result<Release, String>, current: &str) -> UpdateStat
     }
 }
 
+/// The message for a failed curl run; the stderr detail is added only when there is some.
+fn curl_failure(stderr: &str) -> String {
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        "no answer from GitHub".to_string()
+    } else {
+        format!("no answer from GitHub ({detail})")
+    }
+}
+
 /// Asks GitHub for the latest release. Blocks until curl finishes (a few seconds at most).
 pub fn check() -> Result<Release, String> {
     let mut cmd = Command::new("curl");
@@ -86,6 +100,7 @@ pub fn check() -> Result<Release, String> {
     let output = cmd
         .args([
             "-sS",
+            "-L",
             "--max-time",
             "10",
             "-H",
@@ -97,8 +112,7 @@ pub fn check() -> Result<Release, String> {
         .output()
         .map_err(|_| "curl was not found".to_string())?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("no answer from GitHub ({})", stderr.trim()));
+        return Err(curl_failure(&String::from_utf8_lossy(&output.stderr)));
     }
     parse_latest(&String::from_utf8_lossy(&output.stdout))
 }
@@ -149,6 +163,18 @@ mod tests {
             Err("API rate limit exceeded".into())
         );
         assert!(parse_latest("not json").is_err());
+        let evil = r#"{"tag_name":"v9.9.9","html_url":"https://evil.example/x"}"#;
+        assert_eq!(parse_latest(evil), Err("unexpected answer from GitHub".into()));
+    }
+
+    #[test]
+    fn curl_failures() {
+        assert_eq!(curl_failure(""), "no answer from GitHub");
+        assert_eq!(curl_failure("  \n"), "no answer from GitHub");
+        assert_eq!(
+            curl_failure("curl: (6) Could not resolve host\n"),
+            "no answer from GitHub (curl: (6) Could not resolve host)"
+        );
     }
 
     #[test]

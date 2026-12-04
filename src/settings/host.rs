@@ -472,7 +472,7 @@ impl Host {
             }
             if let Some(url) = &actions.open_release {
                 if let Err(e) = crate::update::open_url(url) {
-                    self.note = Some(e);
+                    self.update = crate::update::UpdateStatus::Failed(format!("could not open the browser: {e}"));
                 }
             }
             if actions.copy_update_command {
