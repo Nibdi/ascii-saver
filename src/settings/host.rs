@@ -370,8 +370,21 @@ impl Host {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                for (i, &(w, h)) in self.screens.iter().enumerate() {
-                    if ui.add(egui::Button::selectable(i == self.screen, screens::label(w, h))).clicked() && i != self.screen {
+                // Faint dividers between screens, but only when every screen fits on
+                // one line: once the row wraps, a divider would end up at a line edge.
+                let labels: Vec<String> = self.screens.iter().map(|&(w, h)| screens::label(w, h)).collect();
+                let measure = |s: &str, style: egui::TextStyle| {
+                    ui.painter().layout_no_wrap(s.to_owned(), style.resolve(ui.style()), egui::Color32::WHITE).size().x
+                };
+                let gap = ui.spacing().item_spacing.x;
+                let buttons: f32 = labels.iter().map(|l| measure(l, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x).sum();
+                let gaps = labels.len().saturating_sub(1) as f32;
+                let one_line = buttons + gaps * (measure("|", egui::TextStyle::Body) + 2.0 * gap) <= ui.available_width();
+                for (i, text) in labels.into_iter().enumerate() {
+                    if i > 0 && one_line {
+                        ui.label(egui::RichText::new("|").weak());
+                    }
+                    if ui.add(egui::Button::selectable(i == self.screen, text)).clicked() && i != self.screen {
                         pick_screen = Some(i);
                     }
                 }
