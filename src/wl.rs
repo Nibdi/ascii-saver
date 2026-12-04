@@ -102,7 +102,7 @@ pub fn pick_mode(interfaces: &[String], gnome_idle_on_bus: bool) -> Result<Mode,
 /// True when GNOME's idle monitor is on the session bus.
 pub fn gnome_idle_on_bus() -> bool {
     std::process::Command::new("busctl")
-        .args(["--user", "status", "org.gnome.Mutter.IdleMonitor"])
+        .args(["--user", "--timeout=2", "status", "org.gnome.Mutter.IdleMonitor"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -115,7 +115,9 @@ pub fn desktop_mode() -> Result<Mode, String> {
     let conn = Connection::connect_to_env().map_err(|_| "no Wayland session (X11?)".to_string())?;
     let (globals, _queue) = registry_queue_init::<Lister>(&conn).map_err(|e| e.to_string())?;
     let names: Vec<String> = globals.contents().clone_list().into_iter().map(|g| g.interface).collect();
-    pick_mode(&names, gnome_idle_on_bus())
+    // Only probe the bus when layer shell is not enough, so those desktops spawn no busctl.
+    let gnome = !missing_features(&names).is_empty() && gnome_idle_on_bus();
+    pick_mode(&names, gnome)
 }
 
 /// What `--check` prints when the desktop is not supported.
