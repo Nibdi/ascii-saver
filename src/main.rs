@@ -25,6 +25,7 @@ mod screen_off;
 mod scr;
 mod settings;
 mod show;
+mod update;
 mod video;
 #[cfg(target_os = "linux")]
 mod wl;
