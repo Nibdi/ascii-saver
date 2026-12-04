@@ -67,8 +67,9 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn linux_flags() -> bool {
     if std::env::args().any(|a| a == "--check") {
-        match wl::check_desktop() {
-            Ok(()) => println!("This desktop is supported."),
+        match wl::desktop_mode() {
+            Ok(wl::Mode::LayerShell) => println!("Supported (layer shell)."),
+            Ok(wl::Mode::Gnome) => println!("Supported (GNOME mode)."),
             Err(reason) => {
                 eprintln!("{}", wl::unsupported_message(&reason));
                 std::process::exit(1);

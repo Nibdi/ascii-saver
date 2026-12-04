@@ -77,25 +77,53 @@ pub fn missing_features(interfaces: &[String]) -> Vec<(&'static str, &'static st
     NEEDED.into_iter().filter(|(name, _)| !interfaces.iter().any(|i| i == name)).collect()
 }
 
-/// Check the running desktop. Ok(()) when supported, else the reason.
-pub fn check_desktop() -> Result<(), String> {
-    let conn = Connection::connect_to_env().map_err(|_| "no Wayland session (X11?)".to_string())?;
-    let (globals, _queue) = registry_queue_init::<Lister>(&conn).map_err(|e| e.to_string())?;
-    let names: Vec<String> = globals.contents().clone_list().into_iter().map(|g| g.interface).collect();
-    let missing = missing_features(&names);
+/// How the screensaver runs on this desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// Layer shell plus idle notify (COSMIC, KDE Plasma 6, Sway, Hyprland, niri).
+    LayerShell,
+    /// GNOME: Mutter's idle monitor on the session bus.
+    Gnome,
+}
+
+/// Pick the mode from the compositor's globals and whether GNOME's idle monitor is on the bus.
+pub fn pick_mode(interfaces: &[String], gnome_idle_on_bus: bool) -> Result<Mode, String> {
+    let missing = missing_features(interfaces);
     if missing.is_empty() {
-        return Ok(());
+        return Ok(Mode::LayerShell);
+    }
+    if gnome_idle_on_bus {
+        return Ok(Mode::Gnome);
     }
     let list: Vec<String> = missing.iter().map(|(n, why)| format!("{n} ({why})")).collect();
     Err(format!("the compositor lacks {}", list.join(" and ")))
+}
+
+/// True when GNOME's idle monitor is on the session bus.
+pub fn gnome_idle_on_bus() -> bool {
+    std::process::Command::new("busctl")
+        .args(["--user", "status", "org.gnome.Mutter.IdleMonitor"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Check the running desktop: the mode to run in, else the reason it is unsupported.
+pub fn desktop_mode() -> Result<Mode, String> {
+    let conn = Connection::connect_to_env().map_err(|_| "no Wayland session (X11?)".to_string())?;
+    let (globals, _queue) = registry_queue_init::<Lister>(&conn).map_err(|e| e.to_string())?;
+    let names: Vec<String> = globals.contents().clone_list().into_iter().map(|g| g.interface).collect();
+    pick_mode(&names, gnome_idle_on_bus())
 }
 
 /// What `--check` prints when the desktop is not supported.
 pub fn unsupported_message(reason: &str) -> String {
     format!(
         "This desktop is not supported: {reason}.\n\
-         ASCII Glow needs a Wayland desktop with layer shell and idle notify, such as\n\
-         COSMIC, KDE Plasma 6, Sway, Hyprland or niri. GNOME and X11 sessions are not supported."
+         ASCII Glow needs a Wayland desktop: COSMIC, KDE Plasma 6, Sway, Hyprland, niri or GNOME.\n\
+         X11 sessions are not supported."
     )
 }
 
@@ -121,6 +149,20 @@ mod tests {
         let m = unsupported_message("no Wayland session (X11?)");
         assert!(m.contains("no Wayland session (X11?)"), "{m}");
         assert!(m.contains("KDE Plasma") && m.contains("GNOME"), "{m}");
+        assert!(m.contains("X11") && !m.contains("GNOME and X11 sessions are not supported"), "{m}");
+    }
+
+    #[test]
+    fn picks_the_mode() {
+        let both: Vec<String> = ["wl_compositor", "zwlr_layer_shell_v1", "ext_idle_notifier_v1"].map(String::from).to_vec();
+        assert_eq!(pick_mode(&both, false), Ok(Mode::LayerShell));
+        assert_eq!(pick_mode(&both, true), Ok(Mode::LayerShell));
+        let gnome = vec!["wl_compositor".to_string()];
+        assert_eq!(pick_mode(&gnome, true), Ok(Mode::Gnome));
+        assert!(pick_mode(&gnome, false).unwrap_err().contains("zwlr_layer_shell_v1"));
+        let half = vec!["zwlr_layer_shell_v1".to_string()];
+        assert_eq!(pick_mode(&half, true), Ok(Mode::Gnome));
+        assert!(pick_mode(&half, false).is_err());
     }
 
     #[test]
