@@ -229,11 +229,15 @@ fn decide_zoom(path: &Path, p: &GridParams, fps: u32) -> Result<bool, String> {
     let vf = format!("fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=decrease");
     let frames_arg = PROBE_FRAMES.to_string();
     let (mut child, mut stdout, err_thread) =
-        spawn_ffmpeg(path, 60.0, &vf, &["-frames:v", &frames_arg, "-f", "image2pipe", "-c:v", "ppm"])?;
+        spawn_ffmpeg(path, 60.0, &vf, &["-frames:v", &frames_arg, "-f", "image2pipe", "-pix_fmt", "rgb24", "-c:v", "ppm"])?;
     let mut frames = Vec::new();
     while let Some(f) = read_ppm(&mut stdout) {
         frames.push(f);
     }
+    // If reading stopped early (a stream read_ppm cannot parse), ffmpeg may
+    // still be writing: stop it so the wait below cannot hang.
+    drop(stdout);
+    let _ = child.kill();
     let status = child.wait().map_err(|e| e.to_string())?;
     let err = err_thread.join().unwrap_or_default();
     if status.code() == Some(127) {
@@ -425,6 +429,12 @@ pub(crate) mod tests {
                 "-f lavfi -i color=black:s=320x180:d=1 -vf drawbox=x=0:y=0:w=24:h=180:color=white:t=fill -r 30 {}",
                 d.join("edge.mp4").display()
             ));
+            // 10-bit, like HDR phone or demo videos: a PPM probe without a
+            // pixel format gets 16-bit samples.
+            run(&format!(
+                "-f lavfi -i color=black:s=320x180:d=3 -vf drawbox=x=0:y=0:w=24:h=180:color=white:t=fill -r 30 -pix_fmt yuv420p10le -c:v ffv1 {}",
+                d.join("edge10.mkv").display()
+            ));
             std::fs::write(d.join("fake.mp4"), "hello").unwrap();
             d
         })
@@ -453,6 +463,18 @@ pub(crate) mod tests {
     #[test]
     fn auto_zoom_fills_when_content_hits_side() {
         let v = convert_video(&fixtures().join("edge.mp4"), &with_zoom(Zoom::Auto), 60.0, 30).unwrap();
+        assert!(v.zoomed);
+        assert_eq!(min_col(&v.frames[0]), 0);
+    }
+
+    #[test]
+    fn ten_bit_video_converts_and_zooms() {
+        let path = fixtures().join("edge10.mkv");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(convert_video(&path, &with_zoom(Zoom::Auto), 60.0, 30));
+        });
+        let v = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("conversion hung").unwrap();
         assert!(v.zoomed);
         assert_eq!(min_col(&v.frames[0]), 0);
     }
