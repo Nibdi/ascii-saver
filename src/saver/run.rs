@@ -113,6 +113,11 @@ struct Saver {
 
 /// Run the screensaver; returns the process exit code.
 pub fn run(cfg: Config, from_daemon: bool) -> i32 {
+    // SIGTERM (uninstall, the daemon stopping it) closes like input does.
+    // Registered first: the daemon may stop the saver while it is still
+    // setting up, and dying of the signal would count as a crash.
+    let term = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, std::sync::Arc::clone(&term));
     let cache = config::cache_dir();
     let _ = std::fs::create_dir_all(&cache);
     let lock = match std::fs::File::create(cache.join("saver.lock")) {
@@ -206,10 +211,6 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         eprintln!("saver: event source: {e}");
         return 1;
     }
-
-    // SIGTERM (uninstall, the watcher stopping it) closes like input does.
-    let term = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, std::sync::Arc::clone(&term));
 
     let period = Duration::from_secs_f64(1.0 / saver.cfg.fps_cap.max(1) as f64);
     let mut next_frame = Instant::now();

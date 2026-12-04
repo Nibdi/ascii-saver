@@ -79,6 +79,8 @@ impl Reload {
 struct Core {
     watch: Watch,
     child: Option<Child>,
+    /// The daemon sent the running saver SIGTERM.
+    sent_term: bool,
 }
 
 impl Core {
@@ -87,12 +89,16 @@ impl Core {
         let now = Instant::now();
         if let Some(c) = self.child.as_mut() {
             if let Ok(Some(status)) = c.try_wait() {
-                let normal = status.code() == Some(NORMAL_CLOSE);
+                // Ending from our own SIGTERM is a normal close too (a saver
+                // stopped before its handler was set up dies of the signal).
+                let normal = status.code() == Some(NORMAL_CLOSE)
+                    || (self.sent_term && std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGTERM));
                 if !normal {
                     eprintln!("daemon: saver ended abnormally ({status})");
                 }
                 events.push(Event::SaverExited { normal });
                 self.child = None;
+                self.sent_term = false;
             }
         }
         events.push(Event::Tick);
@@ -114,6 +120,7 @@ impl Core {
                         if let Some(c) = self.child.as_ref() {
                             // Safety: plain syscall on the pid of our own live child.
                             unsafe { kill(c.id() as i32, SIGTERM) };
+                            self.sent_term = true;
                         }
                     }
                     Action::KillSaver => {
@@ -173,7 +180,7 @@ fn run_layer_shell(mut cfg: Config, mut reload: Reload) -> i32 {
     super::dbus::spawn_watch(tx);
 
     let mut state = State::default();
-    let mut core = Core { watch: Watch::new(cfg.lock_on_close, false), child: None };
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, false), child: None, sent_term: false };
 
     loop {
         // Wayland: flush, wait up to one tick for events, dispatch.
@@ -218,7 +225,7 @@ fn run_gnome(mut cfg: Config, mut reload: Reload) -> i32 {
     let (stx, srx) = mpsc::channel::<GnomeSample>();
     super::gnome::spawn_poll(stx);
 
-    let mut core = Core { watch: Watch::new(cfg.lock_on_close, true), child: None };
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, true), child: None, sent_term: false };
     let mut edge = IdleEdge::default();
     let mut mix = InhibitMix::default();
 
