@@ -376,8 +376,11 @@ impl Host {
                     }
                 }
             });
-            let w = ui.available_width();
-            ui.add(egui::Image::from_texture(image).fit_to_exact_size([w, w * aspect].into()));
+            // Rows under the image: spacing, button row, hint line, and a
+            // wrapped error line (about three lines) when there is one.
+            let below = 8.0 + 30.0 + 8.0 + 20.0 + if self.prep_error.is_some() { 8.0 + 60.0 } else { 0.0 };
+            let (w, h) = screens::preview_image_size(ui.available_width(), ui.available_height(), aspect, below);
+            ui.add(egui::Image::from_texture(image).fit_to_exact_size([w, h].into()));
             ui.horizontal(|ui| {
                 if ui.button("Preview fullscreen").clicked() {
                     go_full = true;

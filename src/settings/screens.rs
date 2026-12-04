@@ -6,6 +6,9 @@ use crate::monitor::Monitor;
 /// Preview size used when no monitor can be listed.
 pub const FALLBACK: (u32, u32) = (3440, 1440);
 
+/// Largest preview texture side, in pixels (wgpu's default texture limit).
+pub const MAX_PREVIEW_SIDE: u32 = 8192;
+
 /// Smallest the settings window may be, in points.
 pub const MIN_WINDOW: (f64, f64) = (1060.0, 560.0);
 
@@ -20,14 +23,16 @@ const RATIOS: [(&str, f32, f32); 7] = [
     ("5:4", 5.0, 4.0),
 ];
 
-/// Distinct monitor sizes in listing order, skipping zero sizes.
+/// Distinct monitor sizes in listing order, skipping zero sizes and sizes
+/// with a side above [`MAX_PREVIEW_SIDE`].
 /// Falls back to [`FALLBACK`] when the listing failed or left nothing.
 pub fn screens(monitors: &Result<Vec<Monitor>, String>) -> Vec<(u32, u32)> {
     let mut list: Vec<(u32, u32)> = Vec::new();
     if let Ok(ms) = monitors {
         for m in ms {
             let size = (m.width, m.height);
-            if m.width != 0 && m.height != 0 && !list.contains(&size) {
+            let fits = m.width <= MAX_PREVIEW_SIDE && m.height <= MAX_PREVIEW_SIDE;
+            if m.width != 0 && m.height != 0 && fits && !list.contains(&size) {
                 list.push(size);
             }
         }
@@ -74,6 +79,14 @@ pub fn preview_width(window_w: f32) -> f32 {
     (window_w - 220.0 - 520.0).clamp(300.0, 640.0)
 }
 
+/// Size in points of the preview image: as wide as the panel allows, but
+/// short enough that `below` points of rows under it still fit in `avail_h`.
+/// `aspect` is height over width. Never narrower than 100.
+pub fn preview_image_size(avail_w: f32, avail_h: f32, aspect: f32, below: f32) -> (f32, f32) {
+    let w = avail_w.min((avail_h - below) / aspect).max(100.0);
+    (w, w * aspect)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +123,25 @@ mod tests {
         assert_eq!(screens(&Ok(vec![])), vec![FALLBACK]);
         // Only zero-sized monitors leave nothing, so the fallback applies.
         assert_eq!(screens(&Ok(vec![mon("D", 0, 0), mon("E", 1920, 0)])), vec![FALLBACK]);
+        // Sides above the texture limit are skipped; the limit itself is kept.
+        assert_eq!(screens(&Ok(vec![mon("F", 10240, 1440), mon("A", 1920, 1080)])), vec![(1920, 1080)]);
+        assert_eq!(screens(&Ok(vec![mon("F", 10240, 1440), mon("G", 1440, 10240)])), vec![FALLBACK]);
+        assert_eq!(screens(&Ok(vec![mon("H", 7680, 4320)])), vec![(7680, 4320)]);
+        assert_eq!(screens(&Ok(vec![mon("I", 8192, 8192)])), vec![(8192, 8192)]);
+    }
+
+    #[test]
+    fn preview_image_fits_height() {
+        // Wide screen with plenty of height: full panel width.
+        let (w, h) = preview_image_size(640.0, 2000.0, 9.0 / 21.0, 100.0);
+        assert_eq!(w, 640.0);
+        assert!((h - 640.0 * 9.0 / 21.0).abs() < 1e-3);
+        // 5:4 with 300 points left for the image: height 300, width 375.
+        let (w, h) = preview_image_size(640.0, 400.0, 0.8, 100.0);
+        assert!((w - 375.0).abs() < 1e-3 && (h - 300.0).abs() < 1e-3);
+        // Tiny height: width never drops below 100.
+        let (w, _) = preview_image_size(640.0, 50.0, 0.8, 100.0);
+        assert_eq!(w, 100.0);
     }
 
     #[test]
