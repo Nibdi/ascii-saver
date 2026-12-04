@@ -16,9 +16,9 @@ pub struct Example {
 
 /// All from Pexels, re-encoded small (see assets/CREDITS.md).
 pub const EXAMPLES: [Example; 3] = [
-    Example { name: "Flower", file: "flower.mp4", credit: "Ross Harrison, Pexels", bytes: include_bytes!("../assets/examples/flower.mp4") },
-    Example { name: "Jellyfish", file: "jellyfish.mp4", credit: "Magda Ehlers, Pexels", bytes: include_bytes!("../assets/examples/jellyfish.mp4") },
-    Example { name: "Ink", file: "ink.mp4", credit: "cottonbro studio, Pexels", bytes: include_bytes!("../assets/examples/ink.mp4") },
+    Example { name: "Flower", file: "flower.webm", credit: "Ross Harrison, Pexels", bytes: include_bytes!("../assets/examples/flower.webm") },
+    Example { name: "Jellyfish", file: "jellyfish.webm", credit: "Magda Ehlers, Pexels", bytes: include_bytes!("../assets/examples/jellyfish.webm") },
+    Example { name: "Ink", file: "ink.webm", credit: "cottonbro studio, Pexels", bytes: include_bytes!("../assets/examples/ink.webm") },
 ];
 
 /// Write one example to `dir` unless an identical-size copy is there.
@@ -34,8 +34,15 @@ pub fn ensure_example(dir: &Path, ex: &Example) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Earlier versions wrote the examples as H.264 .mp4 files (which Fedora's
+/// ffmpeg cannot play); they are no longer used.
+const OLD_FILES: [&str; 3] = ["flower.mp4", "jellyfish.mp4", "ink.mp4"];
+
 /// Write every example; ones that fail are left out (and logged).
 pub fn ensure_examples(dir: &Path) -> Vec<PathBuf> {
+    for old in OLD_FILES {
+        let _ = std::fs::remove_file(dir.join(old));
+    }
     EXAMPLES
         .iter()
         .filter_map(|ex| match ensure_example(dir, ex) {
@@ -72,6 +79,14 @@ mod tests {
             let grids = crate::video::convert_video(&p, &crate::video::tests::params(), 2.0, 10).unwrap();
             assert!(!grids.frames.is_empty(), "{}", p.display());
         }
+    }
+
+    #[test]
+    fn removes_old_mp4_copies() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("flower.mp4"), "old").unwrap();
+        ensure_examples(d.path());
+        assert!(!d.path().join("flower.mp4").exists());
     }
 
     #[test]
