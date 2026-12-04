@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Remove ASCII Glow for the current user (and restore COSMIC's screen-off
-# if install changed it).
+# Remove ASCII Glow for the current user (and restore COSMIC's or GNOME's
+# screen-off if install changed it).
 set -euo pipefail
 
 BIN="$HOME/.local/bin/asciiglow"

@@ -33,7 +33,7 @@ fi
 echo "Building..."
 cargo build --release --quiet
 
-# Stop here on desktops that cannot run it (GNOME, X11), before touching anything.
+# Stop here on desktops that cannot run it (X11, or neither layer shell nor GNOME), before touching anything.
 target/release/asciiglow --check > /dev/null || exit 1
 
 stop daemon

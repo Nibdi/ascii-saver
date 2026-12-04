@@ -31,8 +31,8 @@ background (flowers, jellyfish, fire, fireworks, ink in water) look best.
   [FAQ](#faq)).
 - **Free and open source:** MIT licence, written in Rust.
 
-Runs on Windows 10/11 and on Wayland desktops with layer shell: COSMIC, KDE
-Plasma, Sway, Hyprland, niri and other wlroots desktops (not GNOME or X11).
+Runs on Windows 10/11 and on Wayland desktops: COSMIC, GNOME, KDE Plasma,
+Sway, Hyprland, niri and other wlroots desktops (not X11).
 
 ## Install on Windows
 
@@ -77,9 +77,12 @@ log (`%LOCALAPPDATA%\asciiglow`) are kept.
 
 ## Install on Linux
 
-Needs a Wayland desktop whose compositor has layer shell
-(`zwlr_layer_shell_v1`) and idle notify (`ext_idle_notifier_v1`), plus the
-Rust toolchain ([rustup](https://rustup.rs)) and ffmpeg. systemd's `busctl`
+Needs a Wayland desktop: GNOME, or one whose compositor has layer shell
+(`zwlr_layer_shell_v1`) and idle notify (`ext_idle_notifier_v1`), which covers
+COSMIC, KDE Plasma and the wlroots desktops. Plus the Rust toolchain
+([rustup](https://rustup.rs)) and ffmpeg. On Fedora, ffmpeg cannot play H.264
+videos (most phone and web MP4s) until you install `openh264`
+(`sudo dnf install openh264`); the built-in examples play either way. systemd's `busctl`
 (installed on most systemd distributions) lets games and some video players hold
 the screensaver off; without it only Wayland idle inhibitors do.
 
@@ -92,15 +95,15 @@ cd asciiglow
 `install.sh` first checks that your desktop is supported and stops if not
 (`asciiglow --check` does the same check). Then it builds the program, copies
 it to `~/.local/bin/asciiglow`, adds "ASCII Glow Settings" to the app menu,
-starts the idle watcher and adds it to autostart. On COSMIC it also moves the
+starts the idle watcher and adds it to autostart. On COSMIC and GNOME it also moves the
 screen-off time to start delay plus run time (for example 5 + 30 = 35 min) so
 screen-off does not cut the screensaver short, and says so while installing.
 
 Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 
 **Uninstall:** `./uninstall.sh` stops it, removes the program, icon, menu
-entry and autostart entry, and on COSMIC puts the screen-off time back to what it was
-before install. Settings (`~/.config/asciiglow`) and the video cache
+entry and autostart entry, and on COSMIC and GNOME puts the screen-off time back to what
+it was before install. Settings (`~/.config/asciiglow`) and the video cache
 (`~/.cache/asciiglow`) are kept.
 
 ### Supported desktops
@@ -108,15 +111,36 @@ before install. Settings (`~/.config/asciiglow`) and the video cache
 | desktop | status |
 |---|---|
 | COSMIC | tested, daily use |
+| GNOME 46 (Ubuntu 24.04) and GNOME 51 (Fedora 45) | tested (VM): GNOME mode, idle start, held off by video and apps, closes on input, lock, screen-off kept in step |
+| KDE Plasma 6.8 | tested (VM): idle start, saver covers the screen, closes on input, lock |
+| Hyprland 0.57 | tested (VM): idle start, saver covers the screen, closes on input |
+| niri 26.04 | tested (VM): idle start, saver covers the screen, closes on input |
 | Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
-| KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
-| GNOME | not supported (no layer shell or idle notify) |
-| X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
+| other wlroots desktops | should work, untested |
+| X11 sessions (Xfce, Cinnamon, MATE, i3, Ubuntu on Xorg) | not supported |
 | Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock; Windows 10 untested |
 
-Notes for desktops other than COSMIC:
+GNOME has no overlay layer for screensavers, so on GNOME ASCII Glow runs in
+**GNOME mode**:
 
-- **Screen-off and auto-lock:** only COSMIC's screen-off time is changed
+- It shows one fullscreen window per monitor instead of drawing over the
+  desktop. Key presses and mouse movement still close it right away, and the
+  watcher also closes it as soon as GNOME reports you are back.
+- Idle time and "apps that keep the screen on" come from GNOME itself, so
+  videos in Firefox and calls hold it off.
+- GNOME's screen-off time (Settings > Power, "Screen Blank") is kept in step
+  like on COSMIC.
+- ASCII Glow never changes GNOME's automatic suspend. If suspend would start
+  before the screensaver ends (common on laptops on battery), the settings
+  window and `asciiglow --check` say so; raise it in Settings > Power.
+- Closing a window can count as activity for GNOME, which restarts the idle
+  countdown.
+- If Ubuntu shows a gear menu at login, pick "Ubuntu" (Wayland), not
+  "Ubuntu on Xorg".
+
+Notes for desktops other than COSMIC and GNOME:
+
+- **Screen-off and auto-lock:** only COSMIC's and GNOME's screen-off time is changed
   automatically. Elsewhere, set your desktop's screen-off (and auto-lock, if
   any) to at least start delay plus run time (35 min with the defaults), or it
   cuts the screensaver short.
