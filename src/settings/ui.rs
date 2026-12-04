@@ -3,6 +3,7 @@
 use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
 use crate::monitor::Monitor;
+use crate::update::{self, UpdateStatus};
 use egui::{RichText, Slider, TextStyle, Ui};
 use std::path::PathBuf;
 
@@ -72,7 +73,14 @@ pub struct UiActions {
     pub test: bool,
     pub open_windows_settings: bool,
     pub browse_folder: bool,
+    pub check_updates: bool,
+    /// A release page to open in the browser.
+    pub open_release: Option<String>,
+    pub copy_update_command: bool,
 }
+
+/// What a Linux user runs in their asciiglow folder to update.
+pub const UPDATE_COMMAND: &str = "git pull && ./install.sh";
 
 /// Accent red, used for the selected tab, filled sliders and the Save button.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(212, 32, 63);
@@ -135,7 +143,7 @@ impl Tab {
 }
 
 /// Draw one tab's page. Edits go straight into `c`.
-pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
+pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, update: &UpdateStatus) -> UiActions {
     ui.heading(tab.title());
     ui.label(RichText::new(tab.subtitle()).weak());
     ui.add_space(18.0);
@@ -145,7 +153,7 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
         Tab::Motion => motion(ui, c),
         Tab::Framing => framing(ui, c),
         Tab::Screensaver => actions = screensaver(ui, c, monitors, platform),
-        Tab::Advanced => actions = advanced(ui, c),
+        Tab::Advanced => actions = advanced(ui, c, platform, update),
     }
     actions
 }
@@ -206,7 +214,7 @@ fn framing(ui: &mut Ui, c: &mut Config) {
     percent(ui, "Edge fade", "Too-big items: how far the fade at their edges reaches inward. 0 for a hard edge.", &mut c.fade_width, 0.5);
 }
 
-fn advanced(ui: &mut Ui, c: &mut Config) -> UiActions {
+fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStatus) -> UiActions {
     let mut actions = UiActions::default();
     let mut folder = c.folder.to_string_lossy().to_string();
     ui.horizontal(|ui| {
@@ -224,7 +232,43 @@ fn advanced(ui: &mut Ui, c: &mut Config) -> UiActions {
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos. The oldest are removed when it's full.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
+    update_section(ui, platform, update, &mut actions);
     actions
+}
+
+fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, actions: &mut UiActions) {
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label(format!("Version {}", update::CURRENT));
+        let idle = !matches!(status, UpdateStatus::Checking);
+        actions.check_updates = ui.add_enabled(idle, egui::Button::new("Check for updates")).clicked();
+    });
+    match status {
+        UpdateStatus::Idle => {}
+        UpdateStatus::Checking => help(ui, "Checking..."),
+        UpdateStatus::Latest => help(ui, "You have the latest version."),
+        UpdateStatus::Failed(reason) => help(ui, &format!("Could not check for updates: {reason}")),
+        UpdateStatus::Available(release) => {
+            ui.label(format!("Version {} is out.", release.version));
+            match platform {
+                Platform::Windows => {
+                    if ui.button("Open download page").clicked() {
+                        actions.open_release = Some(release.url.clone());
+                    }
+                }
+                Platform::Linux => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(UPDATE_COMMAND).monospace());
+                        actions.copy_update_command = ui.button("Copy").clicked();
+                    });
+                    help(ui, "Run this in your asciiglow folder.");
+                    if ui.button("Release notes").clicked() {
+                        actions.open_release = Some(release.url.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
@@ -289,6 +333,7 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update::Release;
 
     fn monitor(id: &str, conn: &str) -> Monitor {
         Monitor { id: id.into(), connector: conn.into(), width: 1920, height: 1080 }
@@ -300,13 +345,23 @@ mod tests {
     }
 
     fn draw_on(c: &mut Config, monitors: &Result<Vec<Monitor>, String>, tab: Tab, platform: Platform) -> (Vec<String>, ()) {
+        draw_update(c, monitors, tab, platform, &UpdateStatus::Idle)
+    }
+
+    fn draw_update(
+        c: &mut Config,
+        monitors: &Result<Vec<Monitor>, String>,
+        tab: Tab,
+        platform: Platform,
+        update: &UpdateStatus,
+    ) -> (Vec<String>, ()) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            page(ui, tab, c, monitors, platform);
+            page(ui, tab, c, monitors, platform, update);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -339,7 +394,7 @@ mod tests {
         for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux);
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &UpdateStatus::Idle);
                 });
             });
             out.textures_delta.clear();
@@ -421,6 +476,66 @@ mod tests {
         let mut c = Config::default();
         let (texts, _) = draw(&mut c, &Ok(vec![]), Tab::Advanced);
         assert!(texts.iter().any(|t| t == "Browse..."), "{texts:?}");
+    }
+
+    fn advanced_texts(platform: Platform, status: &UpdateStatus) -> Vec<String> {
+        let mut c = Config::default();
+        draw_update(&mut c, &Ok(vec![]), Tab::Advanced, platform, status).0
+    }
+
+    fn release() -> UpdateStatus {
+        UpdateStatus::Available(Release { version: "9.9.9".into(), url: "u".into() })
+    }
+
+    #[test]
+    fn advanced_shows_version_and_check() {
+        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Idle);
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        assert!(has(&format!("Version {}", update::CURRENT)), "{texts:?}");
+        assert!(has("Check for updates"), "{texts:?}");
+        // Idle shows no result line.
+        assert!(!texts.iter().any(|t| t.contains("Checking") || t.contains("latest version") || t.contains("is out") || t.contains("Could not check")));
+        // Other pages do not show the section.
+        let mut c = Config::default();
+        let other = draw(&mut c, &Ok(vec![]), Tab::Look).0;
+        assert!(!other.iter().any(|t| t == "Check for updates"));
+    }
+
+    #[test]
+    fn checking_shows_progress() {
+        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Checking);
+        assert!(texts.iter().any(|t| t == "Checking..."), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Check for updates"));
+    }
+
+    #[test]
+    fn update_available_linux_and_windows() {
+        let status = release();
+        let linux = advanced_texts(Platform::Linux, &status);
+        let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
+        assert!(has(&linux, "Version 9.9.9 is out."), "{linux:?}");
+        assert!(has(&linux, "git pull && ./install.sh"), "{linux:?}");
+        assert!(has(&linux, "Copy"));
+        assert!(has(&linux, "Run this in your asciiglow folder."));
+        assert!(has(&linux, "Release notes"));
+        assert!(!has(&linux, "Open download page"));
+
+        let windows = advanced_texts(Platform::Windows, &status);
+        assert!(has(&windows, "Version 9.9.9 is out."), "{windows:?}");
+        assert!(has(&windows, "Open download page"));
+        assert!(!has(&windows, "git pull && ./install.sh"));
+        assert!(!has(&windows, "Copy"));
+        assert!(!has(&windows, "Release notes"));
+    }
+
+    #[test]
+    fn update_failed_and_latest() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            let failed = advanced_texts(platform, &UpdateStatus::Failed("curl was not found".into()));
+            assert!(failed.iter().any(|t| t == "Could not check for updates: curl was not found"), "{failed:?}");
+            let latest = advanced_texts(platform, &UpdateStatus::Latest);
+            assert!(latest.iter().any(|t| t == "You have the latest version."), "{latest:?}");
+        }
     }
 
     #[test]

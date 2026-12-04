@@ -62,6 +62,10 @@ struct Host {
     note: Option<String>,
     /// An open folder picker; sends the chosen folder (None = cancelled).
     folder_pick: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    /// State of the "Check for updates" button.
+    update: crate::update::UpdateStatus,
+    /// A running update check; sends its result once.
+    update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
     egui_ctx: egui::Context,
     /// The page shown in the settings column.
     tab: ui::Tab,
@@ -131,6 +135,8 @@ pub fn run(path: PathBuf) {
         monitors,
         note: None,
         folder_pick: None,
+        update: crate::update::UpdateStatus::Idle,
+        update_rx: None,
         egui_ctx,
         tab: ui::Tab::default(),
         gfx: None,
@@ -419,7 +425,7 @@ impl Host {
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
             let tab = self.tab;
-            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform)).inner;
+            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &self.update)).inner;
             if actions.browse_folder && self.folder_pick.is_none() {
                 // Own thread: the dialog blocks, and the preview keeps playing.
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -440,6 +446,38 @@ impl Host {
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => self.folder_pick = None,
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
+            }
+            if actions.check_updates && self.update_rx.is_none() {
+                // Own thread: curl blocks, and the preview keeps playing.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::update::check());
+                });
+                self.update_rx = Some(rx);
+                self.update = crate::update::UpdateStatus::Checking;
+            }
+            if let Some(rx) = &self.update_rx {
+                match rx.try_recv() {
+                    Ok(result) => {
+                        self.update = crate::update::status_from(result, crate::update::CURRENT);
+                        self.update_rx = None;
+                        ui.ctx().request_repaint();
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.update = crate::update::UpdateStatus::Failed("the check stopped unexpectedly".into());
+                        self.update_rx = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if let Some(url) = &actions.open_release {
+                if let Err(e) = crate::update::open_url(url) {
+                    self.note = Some(e);
+                }
+            }
+            if actions.copy_update_command {
+                ui.ctx().copy_text(ui::UPDATE_COMMAND.into());
+                self.note = Some("Copied.".into());
             }
             if actions.open_windows_settings {
                 if let Err(e) = std::process::Command::new("control.exe").arg("desk.cpl,,@screensaver").spawn() {
