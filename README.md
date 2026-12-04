@@ -173,6 +173,9 @@ whole run.
 **What clips look good?**
 A bright subject on a dark background. Busy, bright scenes fill the screen with
 characters and lose their shape. The demo above uses free clips from Pexels.
+For a good example of the look, National Geographic's
+[Time-Lapse: Watch Flowers Bloom Before Your Eyes](https://www.youtube.com/watch?v=LjCzPp-MK48)
+is full of shots that work well (it is not bundled, it is their video).
 
 **Why does Windows SmartScreen warn about it?**
 The program is not code-signed (that costs money every year). The source is
