@@ -35,7 +35,7 @@ cargo build --release --quiet
 
 # Stop here on desktops that cannot run it (X11, or neither layer shell nor GNOME), before touching anything.
 # Its notes (such as GNOME suspending before the screensaver ends) are shown.
-check=$(target/release/asciiglow --check) || { echo "$check"; exit 1; }
+check=$(target/release/asciiglow --check) || { [ -n "$check" ] && echo "$check"; exit 1; }
 echo "$check" | grep -v '^Supported' || true
 
 stop daemon
