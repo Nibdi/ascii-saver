@@ -103,14 +103,14 @@ impl Show {
         self.last_scan = Some(Instant::now());
         let stage = &mut self.stage;
         let mut items = media::scan(&cfg.folder);
-        // The screensaver (no messages) plays the bundled example rather than
+        // The screensaver (no messages) plays the bundled examples rather than
         // sitting on a black screen; the window keeps its "drop pictures" hint.
         if items.is_empty() && !self.messages {
-            let example = crate::example::ensure_example(&config::cache_dir(), &crate::example::EXAMPLES[0]).ok();
+            let examples = crate::example::ensure_examples(&config::cache_dir());
             if self.reported.insert(cfg.folder.clone()) {
-                eprintln!("media folder {} is missing or empty: playing the built-in example", cfg.folder.display());
+                eprintln!("media folder {} is missing or empty: playing the built-in examples", cfg.folder.display());
             }
-            items = media::with_fallback(items, example.as_deref());
+            items = media::with_fallback(items, &examples);
         }
         let videos: Vec<&media::MediaItem> = items.iter().filter(|i| i.kind == MediaKind::Video).collect();
         for v in &videos {
