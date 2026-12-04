@@ -1,8 +1,11 @@
-//! The idle watcher process: idle notice from the compositor, D-Bus
-//! inhibitors, and the saver child process.
+//! The idle watcher process: idle notice from the compositor (or GNOME's idle
+//! monitor), D-Bus inhibitors, and the saver child process.
 
+use super::gnome::{GnomeSample, IdleEdge, InhibitMix};
 use super::watch::{Action, Event, Watch, NORMAL_CLOSE};
 use crate::config::{self, Config};
+use crate::wl::Mode;
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
@@ -37,9 +40,102 @@ pub fn run() -> i32 {
     let _ = std::fs::write(cache.join("daemon.pid"), std::process::id().to_string());
 
     let cfg_path = config::default_config_path();
-    let mut cfg = config::load_or_create(&cfg_path);
-    let mut cfg_mtime = mtime(&cfg_path);
+    let cfg = config::load_or_create(&cfg_path);
+    let reload = Reload { mtime: mtime(&cfg_path), path: cfg_path, last: Instant::now() };
 
+    match crate::wl::desktop_mode() {
+        Ok(Mode::LayerShell) => run_layer_shell(cfg, reload),
+        Ok(Mode::Gnome) => run_gnome(cfg, reload),
+        Err(e) => {
+            eprintln!("daemon: this desktop is not supported: {e}");
+            1
+        }
+    }
+}
+
+/// Re-reads the config file when it changes, checked every `RELOAD_EVERY`.
+struct Reload {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    last: Instant,
+}
+
+impl Reload {
+    fn poll(&mut self, now: Instant) -> Option<Config> {
+        if now - self.last < RELOAD_EVERY {
+            return None;
+        }
+        self.last = now;
+        let m = mtime(&self.path);
+        if m == self.mtime {
+            return None;
+        }
+        self.mtime = m;
+        Some(config::load_or_create(&self.path))
+    }
+}
+
+/// What both desktops share: the decisions and the saver child process.
+struct Core {
+    watch: Watch,
+    child: Option<Child>,
+}
+
+impl Core {
+    /// Feed `events` (plus the saver exiting and a tick) to the watch and carry out its actions.
+    fn step(&mut self, mut events: Vec<Event>) {
+        let now = Instant::now();
+        if let Some(c) = self.child.as_mut() {
+            if let Ok(Some(status)) = c.try_wait() {
+                let normal = status.code() == Some(NORMAL_CLOSE);
+                if !normal {
+                    eprintln!("daemon: saver ended abnormally ({status})");
+                }
+                events.push(Event::SaverExited { normal });
+                self.child = None;
+            }
+        }
+        events.push(Event::Tick);
+
+        for ev in events {
+            for action in self.watch.handle(now, ev) {
+                match action {
+                    Action::StartSaver => match spawn_saver() {
+                        Ok(c) => {
+                            eprintln!("daemon: idle, starting the screensaver");
+                            self.child = Some(c);
+                        }
+                        Err(e) => {
+                            eprintln!("daemon: cannot start the screensaver: {e}");
+                            self.watch.handle(now, Event::SaverExited { normal: true });
+                        }
+                    },
+                    Action::StopSaver => {
+                        if let Some(c) = self.child.as_ref() {
+                            // Safety: plain syscall on the pid of our own live child.
+                            unsafe { kill(c.id() as i32, SIGTERM) };
+                        }
+                    }
+                    Action::KillSaver => {
+                        eprintln!("daemon: screensaver did not close on input, killing it");
+                        if let Some(c) = self.child.as_mut() {
+                            // SIGKILL: counts as abnormal, so the lock backup applies.
+                            let _ = c.kill();
+                        }
+                    }
+                    Action::Lock => {
+                        eprintln!("daemon: locking the session");
+                        if let Err(e) = Command::new("loginctl").arg("lock-session").status() {
+                            eprintln!("daemon: loginctl lock-session failed: {e}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_layer_shell(mut cfg: Config, mut reload: Reload) -> i32 {
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
         Err(e) => {
@@ -77,9 +173,7 @@ pub fn run() -> i32 {
     super::dbus::spawn_watch(tx);
 
     let mut state = State::default();
-    let mut watch = Watch::new(cfg.lock_on_close, false);
-    let mut child: Option<Child> = None;
-    let mut last_reload = Instant::now();
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, false), child: None };
 
     loop {
         // Wayland: flush, wait up to one tick for events, dispatch.
@@ -97,73 +191,69 @@ pub fn run() -> i32 {
             return 1;
         }
 
-        let now = Instant::now();
         let mut events = std::mem::take(&mut state.events);
         while let Ok(on) = rx.try_recv() {
             events.push(Event::InhibitChanged(on));
         }
-        if let Some(c) = child.as_mut() {
-            if let Ok(Some(status)) = c.try_wait() {
-                let normal = status.code() == Some(NORMAL_CLOSE);
-                if !normal {
-                    eprintln!("daemon: saver ended abnormally ({status})");
-                }
-                events.push(Event::SaverExited { normal });
-                child = None;
+        core.step(events);
+
+        if let Some(new) = reload.poll(Instant::now()) {
+            if idle_ms(&new) != idle_ms(&cfg) {
+                notification.destroy();
+                notification = notifier.get_idle_notification(idle_ms(&new), &seat, &qh, ());
+                eprintln!("daemon: saver now starts after {} min idle", new.idle_minutes);
+            }
+            core.watch.set_lock(new.lock_on_close);
+            cfg = new;
+        }
+    }
+}
+
+fn run_gnome(mut cfg: Config, mut reload: Reload) -> i32 {
+    let threshold = |c: &Config| (c.idle_minutes * 60_000.0).round() as u64;
+    eprintln!("daemon: GNOME mode, saver starts after {} min idle", cfg.idle_minutes);
+
+    let (tx, rx) = mpsc::channel();
+    super::dbus::spawn_watch(tx);
+    let (stx, srx) = mpsc::channel::<GnomeSample>();
+    super::gnome::spawn_poll(stx);
+
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, true), child: None };
+    let mut edge = IdleEdge::default();
+    let mut mix = InhibitMix::default();
+
+    loop {
+        let mut events = Vec::new();
+        // Wait up to one tick for the first sample, then take what else is queued.
+        let mut samples = Vec::new();
+        match srx.recv_timeout(TICK) {
+            Ok(s) => samples.push(s),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                eprintln!("daemon: the GNOME poll thread ended");
+                return 1;
             }
         }
-        events.push(Event::Tick);
+        samples.extend(srx.try_iter());
 
-        for ev in events {
-            for action in watch.handle(now, ev) {
-                match action {
-                    Action::StartSaver => match spawn_saver() {
-                        Ok(c) => {
-                            eprintln!("daemon: idle, starting the screensaver");
-                            child = Some(c);
-                        }
-                        Err(e) => {
-                            eprintln!("daemon: cannot start the screensaver: {e}");
-                            watch.handle(now, Event::SaverExited { normal: true });
-                        }
-                    },
-                    Action::StopSaver => {
-                        if let Some(c) = child.as_ref() {
-                            // Safety: plain syscall on the pid of our own live child.
-                            unsafe { kill(c.id() as i32, SIGTERM) };
-                        }
-                    }
-                    Action::KillSaver => {
-                        eprintln!("daemon: screensaver did not close on input, killing it");
-                        if let Some(c) = child.as_mut() {
-                            // SIGKILL: counts as abnormal, so the lock backup applies.
-                            let _ = c.kill();
-                        }
-                    }
-                    Action::Lock => {
-                        eprintln!("daemon: locking the session");
-                        if let Err(e) = Command::new("loginctl").arg("lock-session").status() {
-                            eprintln!("daemon: loginctl lock-session failed: {e}");
-                        }
-                    }
-                }
+        // Inhibit changes go first so a held-off saver is not started by an idle edge in the same tick.
+        while let Ok(on) = rx.try_recv() {
+            events.extend(mix.set_freedesktop(on).map(Event::InhibitChanged));
+        }
+        for s in samples {
+            events.extend(mix.set_gnome(s.inhibited).map(Event::InhibitChanged));
+            if let Some(ms) = s.idle_ms {
+                events.extend(edge.update(ms, threshold(&cfg)));
             }
         }
+        core.step(events);
 
-        if now - last_reload >= RELOAD_EVERY {
-            last_reload = now;
-            let m = mtime(&cfg_path);
-            if m != cfg_mtime {
-                cfg_mtime = m;
-                let new = config::load_or_create(&cfg_path);
-                if idle_ms(&new) != idle_ms(&cfg) {
-                    notification.destroy();
-                    notification = notifier.get_idle_notification(idle_ms(&new), &seat, &qh, ());
-                    eprintln!("daemon: saver now starts after {} min idle", new.idle_minutes);
-                }
-                watch.set_lock(new.lock_on_close);
-                cfg = new;
+        if let Some(new) = reload.poll(Instant::now()) {
+            if threshold(&new) != threshold(&cfg) {
+                eprintln!("daemon: saver now starts after {} min idle", new.idle_minutes);
             }
+            core.watch.set_lock(new.lock_on_close);
+            cfg = new;
         }
     }
 }
