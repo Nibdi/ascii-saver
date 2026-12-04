@@ -320,7 +320,7 @@ impl Host {
         let mut pick = None;
         egui::Panel::right("preview").exact_size(640.0).resizable(false).show(root, |ui| {
             ui.add_space(8.0);
-            ui.heading("Preview");
+            ui.label(egui::RichText::new("Preview").weak());
             ui.horizontal(|ui| {
                 for (i, ex) in crate::example::EXAMPLES.iter().enumerate() {
                     let ok = self.examples.get(i).is_some_and(Option::is_some);
@@ -356,7 +356,7 @@ impl Host {
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
             let tab = self.tab;
-            let actions = egui::ScrollArea::vertical().show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform)).inner;
+            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform)).inner;
             if actions.browse_folder && self.folder_pick.is_none() {
                 // Own thread: the dialog blocks, and the preview keeps playing.
                 let (tx, rx) = std::sync::mpsc::channel();

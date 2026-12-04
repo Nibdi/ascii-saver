@@ -14,24 +14,41 @@ fn help(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
 }
 
-fn slider(ui: &mut Ui, label: &str, text: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
-    ui.add(Slider::new(v, range).text(label).suffix(suffix));
+/// Room kept right of the rail for the value box and the gap before it.
+const VALUE_BOX: f32 = 110.0;
+
+/// The setting name on its own line, then the slider across the full column
+/// with its value box at the end, then the help text.
+fn row(ui: &mut Ui, label: &str, text: &str, widget: impl FnOnce(&mut Ui)) {
+    ui.label(label);
+    ui.scope(|ui| {
+        let rail = (ui.available_width() - VALUE_BOX).max(100.0);
+        ui.spacing_mut().slider_width = rail;
+        widget(ui);
+    });
     help(ui, text);
+}
+
+fn slider(ui: &mut Ui, label: &str, text: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) {
+    row(ui, label, text, |ui| {
+        ui.add(Slider::new(v, range).suffix(suffix));
+    });
 }
 
 fn percent(ui: &mut Ui, label: &str, text: &str, v: &mut f32, max: f32) {
-    ui.add(
-        Slider::new(v, 0.0..=max)
-            .text(label)
-            .custom_formatter(|n, _| format!("{:.0}%", n * 100.0))
-            .custom_parser(|s| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|n| n / 100.0)),
-    );
-    help(ui, text);
+    row(ui, label, text, |ui| {
+        ui.add(
+            Slider::new(v, 0.0..=max)
+                .custom_formatter(|n, _| format!("{:.0}%", n * 100.0))
+                .custom_parser(|s| s.trim().trim_end_matches('%').trim().parse::<f64>().ok().map(|n| n / 100.0)),
+        );
+    });
 }
 
 fn whole(ui: &mut Ui, label: &str, text: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>, suffix: &str) {
-    ui.add(Slider::new(v, range).text(label).suffix(suffix));
-    help(ui, text);
+    row(ui, label, text, |ui| {
+        ui.add(Slider::new(v, range).suffix(suffix));
+    });
 }
 
 /// Which system the settings are for: Windows sets wait time and lock itself.
@@ -76,7 +93,6 @@ pub fn apply_style(ctx: &egui::Context) {
         style.visuals.selection.bg_fill = ACCENT;
         style.visuals.slider_trailing_fill = true;
         style.spacing.item_spacing.y = 8.0;
-        style.spacing.slider_width = 420.0;
     });
 }
 
@@ -133,7 +149,7 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
 
 fn look(ui: &mut Ui, c: &mut Config) {
     ui.label("Characters (thin to dense)");
-    ui.text_edit_singleline(&mut c.ramp);
+    ui.add(egui::TextEdit::singleline(&mut c.ramp).desired_width(f32::INFINITY));
     ui.horizontal(|ui| {
         if ui.button("Short (10)").clicked() {
             c.ramp = DEFAULT_RAMP.to_string();
@@ -301,6 +317,50 @@ mod tests {
         match shape {
             egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
             egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn slider_labels_are_drawn_and_fit_a_narrow_column() {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        let width = 640.0;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 6000.0))),
+            ..Default::default()
+        };
+        let mut c = Config::default();
+        let mons = Ok(Vec::new());
+        let mut shapes = Vec::new();
+        for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced] {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default_margins().show(ui, |ui| {
+                    page(ui, tab, &mut c, &mons, Platform::Linux);
+                });
+            });
+            out.textures_delta.clear();
+            shapes.extend(out.shapes);
+        }
+        let mut texts = Vec::new();
+        for s in &shapes {
+            collect(&s.shape, &mut texts);
+        }
+        for label in ["Brightness threshold", "Glow", "Cell width", "Video frame rate", "Cache size"] {
+            assert!(texts.iter().any(|t| t == label), "missing {label}: {texts:?}");
+        }
+        for s in &shapes {
+            assert_fits(&s.shape, width);
+        }
+    }
+
+    fn assert_fits(shape: &egui::Shape, width: f32) {
+        match shape {
+            egui::Shape::Text(t) if !t.galley.text().is_empty() => {
+                let r = shape.visual_bounding_rect();
+                assert!(r.max.x <= width, "text {:?} reaches {} of {width}", t.galley.text(), r.max.x);
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| assert_fits(s, width)),
             _ => {}
         }
     }
