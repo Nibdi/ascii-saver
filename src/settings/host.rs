@@ -64,6 +64,8 @@ struct Host {
     folder_pick: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     /// State of the "Check for updates" button.
     update: crate::update::UpdateStatus,
+    /// Why the browser could not be opened for the release page, if it failed.
+    open_error: Option<String>,
     /// A running update check; sends its result once.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
     egui_ctx: egui::Context,
@@ -136,6 +138,7 @@ pub fn run(path: PathBuf) {
         note: None,
         folder_pick: None,
         update: crate::update::UpdateStatus::Idle,
+        open_error: None,
         update_rx: None,
         egui_ctx,
         tab: ui::Tab::default(),
@@ -425,7 +428,7 @@ impl Host {
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
             let tab = self.tab;
-            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &self.update)).inner;
+            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &self.update, self.open_error.as_deref())).inner;
             if actions.browse_folder && self.folder_pick.is_none() {
                 // Own thread: the dialog blocks, and the preview keeps playing.
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -455,6 +458,7 @@ impl Host {
                 });
                 self.update_rx = Some(rx);
                 self.update = crate::update::UpdateStatus::Checking;
+                self.open_error = None;
             }
             if let Some(rx) = &self.update_rx {
                 match rx.try_recv() {
@@ -471,9 +475,7 @@ impl Host {
                 }
             }
             if let Some(url) = &actions.open_release {
-                if let Err(e) = crate::update::open_url(url) {
-                    self.update = crate::update::UpdateStatus::Failed(format!("could not open the browser: {e}"));
-                }
+                self.open_error = crate::update::open_url(url).err();
             }
             if actions.copy_update_command {
                 ui.ctx().copy_text(ui::UPDATE_COMMAND.into());

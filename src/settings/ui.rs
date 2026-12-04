@@ -143,7 +143,7 @@ impl Tab {
 }
 
 /// Draw one tab's page. Edits go straight into `c`.
-pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, update: &UpdateStatus) -> UiActions {
+pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, update: &UpdateStatus, open_error: Option<&str>) -> UiActions {
     ui.heading(tab.title());
     ui.label(RichText::new(tab.subtitle()).weak());
     ui.add_space(18.0);
@@ -153,7 +153,7 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
         Tab::Motion => motion(ui, c),
         Tab::Framing => framing(ui, c),
         Tab::Screensaver => actions = screensaver(ui, c, monitors, platform),
-        Tab::Advanced => actions = advanced(ui, c, platform, update),
+        Tab::Advanced => actions = advanced(ui, c, platform, update, open_error),
     }
     actions
 }
@@ -214,7 +214,7 @@ fn framing(ui: &mut Ui, c: &mut Config) {
     percent(ui, "Edge fade", "Too-big items: how far the fade at their edges reaches inward. 0 for a hard edge.", &mut c.fade_width, 0.5);
 }
 
-fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStatus) -> UiActions {
+fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStatus, open_error: Option<&str>) -> UiActions {
     let mut actions = UiActions::default();
     let mut folder = c.folder.to_string_lossy().to_string();
     ui.horizontal(|ui| {
@@ -232,11 +232,11 @@ fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStat
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos. The oldest are removed when it's full.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
-    update_section(ui, platform, update, &mut actions);
+    update_section(ui, platform, update, open_error, &mut actions);
     actions
 }
 
-fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, actions: &mut UiActions) {
+fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, actions: &mut UiActions) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.label(format!("Version {}", update::CURRENT));
@@ -266,6 +266,9 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, action
                         actions.open_release = Some(release.url.clone());
                     }
                 }
+            }
+            if let Some(e) = open_error {
+                help(ui, &format!("Could not open the browser: {e}"));
             }
         }
     }
@@ -345,7 +348,7 @@ mod tests {
     }
 
     fn draw_on(c: &mut Config, monitors: &Result<Vec<Monitor>, String>, tab: Tab, platform: Platform) -> (Vec<String>, ()) {
-        draw_update(c, monitors, tab, platform, &UpdateStatus::Idle)
+        draw_update(c, monitors, tab, platform, &UpdateStatus::Idle, None)
     }
 
     fn draw_update(
@@ -354,6 +357,7 @@ mod tests {
         tab: Tab,
         platform: Platform,
         update: &UpdateStatus,
+        open_error: Option<&str>,
     ) -> (Vec<String>, ()) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
@@ -361,7 +365,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            page(ui, tab, c, monitors, platform, update);
+            page(ui, tab, c, monitors, platform, update, open_error);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -394,7 +398,7 @@ mod tests {
         for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux, &UpdateStatus::Idle);
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &UpdateStatus::Idle, None);
                 });
             });
             out.textures_delta.clear();
@@ -479,8 +483,12 @@ mod tests {
     }
 
     fn advanced_texts(platform: Platform, status: &UpdateStatus) -> Vec<String> {
+        advanced_texts_err(platform, status, None)
+    }
+
+    fn advanced_texts_err(platform: Platform, status: &UpdateStatus, open_error: Option<&str>) -> Vec<String> {
         let mut c = Config::default();
-        draw_update(&mut c, &Ok(vec![]), Tab::Advanced, platform, status).0
+        draw_update(&mut c, &Ok(vec![]), Tab::Advanced, platform, status, open_error).0
     }
 
     fn release() -> UpdateStatus {
@@ -526,6 +534,20 @@ mod tests {
         assert!(!has(&windows, "git pull && ./install.sh"));
         assert!(!has(&windows, "Copy"));
         assert!(!has(&windows, "Release notes"));
+    }
+
+    #[test]
+    fn open_error_keeps_the_update_controls() {
+        let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
+        let linux = advanced_texts_err(Platform::Linux, &release(), Some("x"));
+        assert!(has(&linux, "Could not open the browser: x"), "{linux:?}");
+        assert!(has(&linux, "git pull && ./install.sh"), "{linux:?}");
+        assert!(has(&linux, "Copy"));
+        let windows = advanced_texts_err(Platform::Windows, &release(), Some("x"));
+        assert!(has(&windows, "Could not open the browser: x"), "{windows:?}");
+        assert!(has(&windows, "Open download page"));
+        let none = advanced_texts_err(Platform::Linux, &release(), None);
+        assert!(!none.iter().any(|t| t.contains("Could not open")), "{none:?}");
     }
 
     #[test]
