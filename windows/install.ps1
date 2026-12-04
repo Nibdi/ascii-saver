@@ -1,39 +1,39 @@
-# ASCII Saver: install for the current Windows user.
+# ASCII Glow: install for the current Windows user.
 # Run install.cmd (or: powershell -ExecutionPolicy Bypass -File install.ps1).
 # Undo everything with uninstall.cmd.
 
 $ErrorActionPreference = 'Stop'
 
-$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\ascii-saver'
-$Scr        = Join-Path $InstallDir 'ascii-saver.scr'
-$Exe        = Join-Path $InstallDir 'ascii-saver.exe'
+$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\asciiglow'
+$Scr        = Join-Path $InstallDir 'asciiglow.scr'
+$Exe        = Join-Path $InstallDir 'asciiglow.exe'
 $MediaDir   = Join-Path $env:USERPROFILE 'Pictures\Screensaver'
-$CacheDir   = Join-Path $env:LOCALAPPDATA 'ascii-saver'
+$CacheDir   = Join-Path $env:LOCALAPPDATA 'asciiglow'
 $StateFile  = Join-Path $CacheDir 'install-state.json'
-$ConfigFile = Join-Path $env:APPDATA 'ascii-saver\config.toml'
-$Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCII Saver Settings.lnk'
+$ConfigFile = Join-Path $env:APPDATA 'asciiglow\config.toml'
+$Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCII Glow Settings.lnk'
 $DesktopKey = 'HKCU:\Control Panel\Desktop'
 $DefaultBlankMinutes = 30
 
 # Tell the running session about the new screensaver settings (the registry
 # alone is only read at sign-in).
-Add-Type -Namespace AsciiSaver -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
+Add-Type -Namespace AsciiGlow -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
 function Update-ScreenSaverSession($active, $timeoutSecs) {
     # SPI_SETSCREENSAVETIMEOUT 0x0F, SPI_SETSCREENSAVEACTIVE 0x11, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
-    if ("$timeoutSecs" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
-    if ("$active" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$timeoutSecs" -ne '') { [AsciiGlow.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$active" -ne '') { [AsciiGlow.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
 }
 
 # Our screensaver or settings window, if running (a .scr may not be named
-# plain "ascii-saver" in the process list).
-function Stop-AsciiSaver {
+# plain "asciiglow" in the process list).
+function Stop-AsciiGlow {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
-    Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name 'asciiglow' -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 # Lock on close (ScreenSaverIsSecure): 0x77 = SPI_SETSCREENSAVESECURE.
 function Update-ScreenSaverSecure($on) {
-    [AsciiSaver.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
+    [AsciiGlow.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
 }
 
 function Get-RegValue($name) {
@@ -76,21 +76,21 @@ function Format-Minutes($seconds) {
 }
 
 Write-Host ''
-Write-Host 'ASCII Saver install'
+Write-Host 'ASCII Glow install'
 Write-Host '==================='
 Write-Host ''
 
 # 1. Copy the screensaver.
-$source = Join-Path $PSScriptRoot 'ascii-saver.scr'
+$source = Join-Path $PSScriptRoot 'asciiglow.scr'
 if (-not (Test-Path $source)) {
-    # Built from source: windows\..\target\release\ascii-saver.exe
-    $source = Join-Path $PSScriptRoot '..\target\release\ascii-saver.exe'
+    # Built from source: windows\..\target\release\asciiglow.exe
+    $source = Join-Path $PSScriptRoot '..\target\release\asciiglow.exe'
 }
 if (-not (Test-Path $source)) {
-    Write-Host "ascii-saver.scr was not found next to this script. Download the release zip, or build with: cargo build --release"
+    Write-Host "asciiglow.scr was not found next to this script. Download the release zip, or build with: cargo build --release"
     exit 1
 }
-Stop-AsciiSaver
+Stop-AsciiGlow
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Copy-Item -Force $source $Scr
 # A downloaded zip marks files as from the internet; Windows may then warn
@@ -172,7 +172,7 @@ else { $waitSecs = 600 }
 Write-Host ''
 $suggestDisplay = [math]::Round($waitSecs / 60) + $DefaultBlankMinutes
 Write-Host "Display off. Now: $(Format-Minutes $nowDisplay). Suggested: wait time + $DefaultBlankMinutes min of screensaver."
-Write-Host '(Saving in ASCII Saver Settings keeps this in step with "Blank after".)'
+Write-Host '(Saving in ASCII Glow Settings keeps this in step with "Blank after".)'
 $displayMin = Ask-Minutes 'Minutes without input before the display turns off' $suggestDisplay
 Write-Host ''
 $lockNow = ($nowSecure -eq '1')
@@ -213,20 +213,21 @@ $lnk = $shell.CreateShortcut($Shortcut)
 $lnk.TargetPath = $Exe
 $lnk.Arguments = '/c'
 $lnk.WorkingDirectory = $InstallDir
-$lnk.Description = 'ASCII Saver settings'
+$lnk.Description = 'ASCII Glow settings'
+$lnk.IconLocation = "$Exe,0"
 $lnk.Save()
 
 # 7. Summary.
 Write-Host 'Done. What changed:'
-Write-Host "  - Screensaver: ASCII Saver ($Scr)"
+Write-Host "  - Screensaver: ASCII Glow ($Scr)"
 Write-Host "  - Screensaver wait time: $(Format-Minutes $waitSecs)"
 if ($displayMin -gt 0) { Write-Host "  - Display off after: $displayMin min (power plan $scheme)" }
 else { Write-Host '  - Display off: left as it was' }
 if ($lock) { Write-Host '  - Lock screen when it closes: on' } else { Write-Host '  - Lock screen when it closes: off' }
-Write-Host "  - Start menu: ASCII Saver Settings"
+Write-Host "  - Start menu: ASCII Glow Settings"
 Write-Host "  - $ffmpegNote"
 Write-Host ''
 Write-Host "Your pictures and videos go in $MediaDir (until then it plays a built-in example)"
 Write-Host "Settings are saved in $ConfigFile"
-Write-Host 'Change the wait time or lock later in Windows screensaver settings (button in ASCII Saver Settings).'
+Write-Host 'Change the wait time or lock later in Windows screensaver settings (button in ASCII Glow Settings).'
 Write-Host 'Run uninstall.cmd to undo all of this.'

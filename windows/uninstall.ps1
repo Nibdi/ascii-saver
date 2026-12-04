@@ -1,33 +1,33 @@
-# ASCII Saver: uninstall for the current Windows user.
+# ASCII Glow: uninstall for the current Windows user.
 # Puts back the settings install.ps1 changed, unless you changed them since.
 
 $ErrorActionPreference = 'Stop'
 
-$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\ascii-saver'
-$CacheDir   = Join-Path $env:LOCALAPPDATA 'ascii-saver'
+$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\asciiglow'
+$CacheDir   = Join-Path $env:LOCALAPPDATA 'asciiglow'
 $StateFile  = Join-Path $CacheDir 'install-state.json'
-$ConfigDir  = Join-Path $env:APPDATA 'ascii-saver'
-$Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCII Saver Settings.lnk'
+$ConfigDir  = Join-Path $env:APPDATA 'asciiglow'
+$Shortcut   = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ASCII Glow Settings.lnk'
 $DesktopKey = 'HKCU:\Control Panel\Desktop'
 
 # Tell the running session about the new screensaver settings (the registry
 # alone is only read at sign-in).
-Add-Type -Namespace AsciiSaver -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
+Add-Type -Namespace AsciiGlow -Name Spi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, System.IntPtr c, uint d);'
 function Update-ScreenSaverSession($active, $timeoutSecs) {
     # SPI_SETSCREENSAVETIMEOUT 0x0F, SPI_SETSCREENSAVEACTIVE 0x11, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
-    if ("$timeoutSecs" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
-    if ("$active" -ne '') { [AsciiSaver.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$timeoutSecs" -ne '') { [AsciiGlow.Spi]::SystemParametersInfo(0x0F, [uint32]$timeoutSecs, [IntPtr]::Zero, 3) | Out-Null }
+    if ("$active" -ne '') { [AsciiGlow.Spi]::SystemParametersInfo(0x11, [uint32]$active, [IntPtr]::Zero, 3) | Out-Null }
 }
 
 # Our screensaver or settings window, if running (a .scr may not be named
-# plain "ascii-saver" in the process list).
-function Stop-AsciiSaver {
+# plain "asciiglow" in the process list).
+function Stop-AsciiGlow {
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$InstallDir\*" } | Stop-Process -Force
-    Get-Process -Name 'ascii-saver' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name 'asciiglow' -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 
 function Update-ScreenSaverSecure($on) {
-    [AsciiSaver.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
+    [AsciiGlow.Spi]::SystemParametersInfo(0x77, [uint32]$on, [IntPtr]::Zero, 3) | Out-Null
 }
 
 function Get-RegValue($name) {
@@ -56,11 +56,11 @@ function Get-DisplayOffAc($scheme) {
 }
 
 Write-Host ''
-Write-Host 'ASCII Saver uninstall'
+Write-Host 'ASCII Glow uninstall'
 Write-Host '====================='
 Write-Host ''
 
-Stop-AsciiSaver
+Stop-AsciiGlow
 
 if (Test-Path $StateFile) {
     $state = (Get-Content -Raw -Encoding UTF8 $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
@@ -91,8 +91,8 @@ if (Test-Path $StateFile) {
 } else {
     Write-Host "No install record found ($StateFile), so the old values cannot be put back."
     $cur = Get-RegValue 'SCRNSAVE.EXE'
-    # Install writes the 8.3 short path, e.g. ...\ASCII-~1\ASCII-~1.SCR
-    if ($cur -like '*ascii*saver*.scr' -or $cur -like '*\ASCII-~*\ASCII-~*.SCR') {
+    # Install writes the 8.3 short path, e.g. ...\ASCIIG~1\ASCIIG~1.SCR
+    if ($cur -like '*asciiglow*.scr' -or $cur -like '*\ASCIIG~*\ASCIIG~*.SCR') {
         # Do not leave Windows pointing at a screensaver that is about to be deleted.
         Remove-ItemProperty -Path $DesktopKey -Name 'SCRNSAVE.EXE' -ErrorAction SilentlyContinue
         Set-ItemProperty -Path $DesktopKey -Name 'ScreenSaveActive' -Value '0'
