@@ -43,7 +43,8 @@ lock screen.
 1. Download `asciiglow-windows.zip` from
    [Releases](https://github.com/Nibdi/asciiglow/releases) and unzip it.
 2. Run `install.cmd`. If SmartScreen warns about an unknown app, click
-   "More info", then "Run anyway" (the program is not code-signed).
+   "More info", then "Run anyway". If Windows 11's Smart App Control blocks
+   it, see the FAQ below.
 3. Answer the prompts:
    - **ffmpeg:** needed for videos, pictures work without it. If it is
      missing, the installer offers to install it with winget. Saying no
@@ -206,9 +207,15 @@ For a good example of the look, National Geographic's
 [Time-Lapse: Watch Flowers Bloom Before Your Eyes](https://www.youtube.com/watch?v=LjCzPp-MK48)
 is full of shots that work well (it is not bundled, it is their video).
 
-**Why does Windows SmartScreen warn about it?**
-The program is not code-signed (that costs money every year). The source is
-all here, and the release zip is built by GitHub Actions from this repository.
+**Why does Windows warn about it or block it?**
+Releases up to now are not code-signed. Free signing through the SignPath
+Foundation is being set up (see the [Code signing policy](CODE_SIGNING_POLICY.md));
+signed releases will open without the warning. SmartScreen lets you continue
+with "More info", then "Run anyway". Smart App Control on Windows 11 has no
+such button: an unsigned release only runs with Smart App Control turned off
+(Windows Security, App & browser control), and Windows does not let you turn
+it back on without resetting Windows. The source is all here, and the release
+zip is built by GitHub Actions from this repository.
 
 ## Credits
 
@@ -216,6 +223,12 @@ all here, and the release zip is built by GitHub Actions from this repository.
   Ehlers and cottonbro studio (details in
   [`assets/CREDITS.md`](assets/CREDITS.md)).
 - Font: DejaVu Sans Mono ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
+
+## Code signing
+
+[Code signing policy](CODE_SIGNING_POLICY.md). Free code signing provided by
+[SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
 
 ## Licence
 
