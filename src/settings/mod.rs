@@ -1,6 +1,7 @@
 //! Settings window: live preview of the example clip and every setting explained.
 
 mod host;
+mod sidebar;
 pub mod model;
 pub mod outputs;
 pub mod preparer;
