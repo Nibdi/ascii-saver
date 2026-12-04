@@ -20,7 +20,6 @@ used under the Pexels licence: https://www.pexels.com/license/):
 - Flower: the example clip above, by Ross Harrison (video id 11396868)
 - Jellyfish: "A Jellyfish Glowing In Dark Water" by Magda Ehlers (video id 2558530)
 - Pink ink: "High-Speed Photography of Pink Ink Diffusion in Water" by cottonbro studio (video id 9669050)
-- Fireworks: "Fireworks Exploding in the Night Sky" by Samar Layek (video id 9934380)
 
 ## assets/icon
 

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/demo.gif" alt="ASCII Glow playing a flower, a jellyfish, ink in water and fireworks as glowing ASCII characters">
+  <img src="assets/readme/demo.gif" alt="ASCII Glow playing a flower, a jellyfish and ink in water as glowing ASCII characters">
 </p>
 
 Drop videos and pictures in a folder and ASCII Glow plays them as your
@@ -179,7 +179,7 @@ all here, and the release zip is built by GitHub Actions from this repository.
 ## Credits
 
 - Demo GIF and example clip: free videos from Pexels by Ross Harrison, Magda
-  Ehlers, cottonbro studio and Samar Layek (details in
+  Ehlers and cottonbro studio (details in
   [`assets/CREDITS.md`](assets/CREDITS.md)).
 - Font: DejaVu Sans Mono ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
 
