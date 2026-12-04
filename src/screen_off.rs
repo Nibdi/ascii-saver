@@ -275,11 +275,12 @@ fn parse_secs(out: &str) -> Option<u64> {
 
 /// Warn when GNOME would suspend before the screensaver ends. `ac` and `battery` are
 /// the raw sleep-inactive type text (`'suspend'`, `'nothing'`) and timeout in seconds.
-pub fn suspend_warning(ac: (&str, u64), battery: (&str, u64), screen_off_ms: u64) -> Option<String> {
+/// The battery setting only matters on a machine that has a battery.
+pub fn suspend_warning(ac: (&str, u64), battery: (&str, u64), has_battery: bool, screen_off_ms: u64) -> Option<String> {
     let early = |(kind, secs): (&str, u64)| kind.trim() != "'nothing'" && secs > 0 && secs * 1000 < screen_off_ms;
     let (secs, power) = if early(ac) {
         (ac.1, "mains power")
-    } else if early(battery) {
+    } else if has_battery && early(battery) {
         (battery.1, "battery")
     } else {
         return None;
@@ -298,7 +299,17 @@ pub fn gnome_suspend_warning(screen_off_ms: u64) -> Option<String> {
     };
     let ac = power("sleep-inactive-ac-type", "sleep-inactive-ac-timeout")?;
     let bat = power("sleep-inactive-battery-type", "sleep-inactive-battery-timeout")?;
-    suspend_warning((&ac.0, ac.1), (&bat.0, bat.1), screen_off_ms)
+    suspend_warning((&ac.0, ac.1), (&bat.0, bat.1), has_battery(Path::new("/sys/class/power_supply")), screen_off_ms)
+}
+
+/// True when the machine runs on a battery (a laptop), not counting the
+/// batteries of mice and other devices (scope "Device").
+fn has_battery(power_supply: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(power_supply) else { return false };
+    rd.flatten().any(|e| {
+        let read = |f: &str| std::fs::read_to_string(e.path().join(f)).unwrap_or_default();
+        read("type").trim() == "Battery" && read("scope").trim() != "Device"
+    })
 }
 
 /// One line for GNOME's install or uninstall output.
@@ -538,17 +549,38 @@ mod tests {
     #[test]
     fn suspend_warning_cases() {
         let off = 35 * 60_000;
-        let w = suspend_warning(("'suspend'", 900), ("'nothing'", 0), off).unwrap();
+        let w = suspend_warning(("'suspend'", 900), ("'nothing'", 0), true, off).unwrap();
         assert!(w.contains("15 min") && w.contains("mains power"), "{w}");
         assert_eq!(
             w,
             "GNOME suspends after 15 min idle (on mains power), before the screensaver ends. Raise it in Settings > Power, or set a shorter screensaver run time."
         );
-        assert_eq!(suspend_warning(("'nothing'", 900), ("'nothing'", 900), off), None);
-        assert_eq!(suspend_warning(("'suspend'", 0), ("'suspend'", 0), off), None);
-        assert_eq!(suspend_warning(("'suspend'", 3600), ("'suspend'", 3600), off), None);
-        let b = suspend_warning(("'nothing'", 900), ("'suspend'", 600), off).unwrap();
+        assert_eq!(suspend_warning(("'nothing'", 900), ("'nothing'", 900), true, off), None);
+        assert_eq!(suspend_warning(("'suspend'", 0), ("'suspend'", 0), true, off), None);
+        assert_eq!(suspend_warning(("'suspend'", 3600), ("'suspend'", 3600), true, off), None);
+        let b = suspend_warning(("'nothing'", 900), ("'suspend'", 600), true, off).unwrap();
         assert!(b.contains("10 min") && b.contains("battery"), "{b}");
+        // A desktop PC: the battery setting never applies.
+        assert_eq!(suspend_warning(("'nothing'", 900), ("'suspend'", 600), false, off), None);
+    }
+
+    #[test]
+    fn battery_detection() {
+        let d = tempfile::tempdir().unwrap();
+        let add = |name: &str, kind: &str, scope: Option<&str>| {
+            let p = d.path().join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("type"), format!("{kind}\n")).unwrap();
+            if let Some(s) = scope {
+                std::fs::write(p.join("scope"), format!("{s}\n")).unwrap();
+            }
+        };
+        assert!(!has_battery(&d.path().join("missing")));
+        add("AC", "Mains", None);
+        add("hidpp_battery_0", "Battery", Some("Device"));
+        assert!(!has_battery(d.path()), "mains and a mouse battery are not a laptop battery");
+        add("BAT0", "Battery", Some("System"));
+        assert!(has_battery(d.path()));
     }
 
     #[test]
