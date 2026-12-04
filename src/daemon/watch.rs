@@ -19,12 +19,16 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     StartSaver,
+    /// Ask the saver to close (SIGTERM), for desktops where it gets no input.
+    StopSaver,
     KillSaver,
     Lock,
 }
 
 pub struct Watch {
     lock_on_close: bool,
+    /// Close the saver ourselves when the compositor reports activity.
+    stop_on_active: bool,
     idle: bool,
     inhibited: bool,
     running: bool,
@@ -33,8 +37,8 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(lock_on_close: bool) -> Watch {
-        Watch { lock_on_close, idle: false, inhibited: false, running: false, active_since: None }
+    pub fn new(lock_on_close: bool, stop_on_active: bool) -> Watch {
+        Watch { lock_on_close, stop_on_active, idle: false, inhibited: false, running: false, active_since: None }
     }
 
     pub fn set_lock(&mut self, on: bool) {
@@ -58,10 +62,15 @@ impl Watch {
             }
             Event::Active => {
                 self.idle = false;
-                if self.running {
-                    self.active_since = Some(now);
+                if !self.running {
+                    return vec![];
                 }
-                vec![]
+                self.active_since = Some(now);
+                match (self.stop_on_active, self.lock_on_close) {
+                    (true, true) => vec![Action::StopSaver, Action::Lock],
+                    (true, false) => vec![Action::StopSaver],
+                    (false, _) => vec![],
+                }
             }
             Event::InhibitChanged(on) => {
                 self.inhibited = on;
@@ -94,14 +103,14 @@ mod tests {
     #[test]
     fn idle_starts_saver() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         assert_eq!(w.handle(t, Event::Idle), vec![Action::StartSaver]);
     }
 
     #[test]
     fn inhibited_idle_waits_then_starts_on_release() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         assert!(w.handle(t, Event::InhibitChanged(true)).is_empty());
         assert!(w.handle(t, Event::Idle).is_empty());
         assert_eq!(w.handle(t, Event::InhibitChanged(false)), vec![Action::StartSaver]);
@@ -110,7 +119,7 @@ mod tests {
     #[test]
     fn release_while_active_does_nothing() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::InhibitChanged(true));
         assert!(w.handle(t, Event::InhibitChanged(false)).is_empty());
     }
@@ -118,7 +127,7 @@ mod tests {
     #[test]
     fn no_second_saver() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::Idle);
         assert!(w.handle(t, Event::Idle).is_empty());
         w.handle(t, Event::InhibitChanged(true));
@@ -128,7 +137,7 @@ mod tests {
     #[test]
     fn kills_if_still_running_after_2s() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::Idle);
         assert!(w.handle(at(t, 100), Event::Active).is_empty());
         assert!(w.handle(at(t, 1100), Event::Tick).is_empty());
@@ -139,7 +148,7 @@ mod tests {
     #[test]
     fn exit_before_deadline_no_kill() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::Idle);
         w.handle(at(t, 100), Event::Active);
         w.handle(at(t, 300), Event::SaverExited { normal: true });
@@ -149,7 +158,7 @@ mod tests {
     #[test]
     fn crash_locks_when_enabled() {
         let t = Instant::now();
-        let mut w = Watch::new(true);
+        let mut w = Watch::new(true, false);
         w.handle(t, Event::Idle);
         assert_eq!(w.handle(t, Event::SaverExited { normal: false }), vec![Action::Lock]);
     }
@@ -157,7 +166,7 @@ mod tests {
     #[test]
     fn crash_no_lock_when_disabled() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::Idle);
         assert!(w.handle(t, Event::SaverExited { normal: false }).is_empty());
     }
@@ -165,7 +174,7 @@ mod tests {
     #[test]
     fn normal_exit_no_lock() {
         let t = Instant::now();
-        let mut w = Watch::new(true);
+        let mut w = Watch::new(true, false);
         w.handle(t, Event::Idle);
         assert!(w.handle(t, Event::SaverExited { normal: true }).is_empty());
     }
@@ -173,10 +182,75 @@ mod tests {
     #[test]
     fn active_then_idle_again_starts_new() {
         let t = Instant::now();
-        let mut w = Watch::new(false);
+        let mut w = Watch::new(false, false);
         w.handle(t, Event::Idle);
         w.handle(at(t, 100), Event::Active);
         w.handle(at(t, 200), Event::SaverExited { normal: true });
         assert_eq!(w.handle(at(t, 9000), Event::Idle), vec![Action::StartSaver]);
+    }
+
+    #[test]
+    fn stop_on_active_with_lock_stops_then_locks() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, true);
+        assert_eq!(w.handle(t, Event::Idle), vec![Action::StartSaver]);
+        assert_eq!(w.handle(at(t, 100), Event::Active), vec![Action::StopSaver, Action::Lock]);
+    }
+
+    #[test]
+    fn stop_on_active_without_lock_only_stops() {
+        let t = Instant::now();
+        let mut w = Watch::new(false, true);
+        assert_eq!(w.handle(t, Event::Idle), vec![Action::StartSaver]);
+        assert_eq!(w.handle(at(t, 100), Event::Active), vec![Action::StopSaver]);
+    }
+
+    #[test]
+    fn stop_on_active_kills_if_still_running_after_2s() {
+        let t = Instant::now();
+        let mut w = Watch::new(false, true);
+        w.handle(t, Event::Idle);
+        assert_eq!(w.handle(at(t, 100), Event::Active), vec![Action::StopSaver]);
+        assert!(w.handle(at(t, 1100), Event::Tick).is_empty());
+        assert_eq!(w.handle(at(t, 2200), Event::Tick), vec![Action::KillSaver]);
+        assert!(w.handle(at(t, 2500), Event::Tick).is_empty());
+    }
+
+    #[test]
+    fn stop_on_active_normal_exit_adds_no_second_lock() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, true);
+        w.handle(t, Event::Idle);
+        assert_eq!(w.handle(at(t, 100), Event::Active), vec![Action::StopSaver, Action::Lock]);
+        assert!(w.handle(at(t, 300), Event::SaverExited { normal: true }).is_empty());
+        assert!(w.handle(at(t, 3000), Event::Tick).is_empty());
+    }
+
+    #[test]
+    fn stop_on_active_abnormal_exit_still_locks() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, true);
+        w.handle(t, Event::Idle);
+        w.handle(at(t, 100), Event::Active);
+        assert_eq!(w.handle(at(t, 300), Event::SaverExited { normal: false }), vec![Action::Lock]);
+    }
+
+    #[test]
+    fn stop_on_active_without_saver_does_nothing() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, true);
+        assert!(w.handle(t, Event::Active).is_empty());
+    }
+
+    #[test]
+    fn without_stop_on_active_active_gives_no_actions() {
+        let t = Instant::now();
+        for lock in [false, true] {
+            let mut w = Watch::new(lock, false);
+            w.handle(t, Event::Idle);
+            assert!(w.handle(at(t, 100), Event::Active).is_empty());
+        }
+        let mut w = Watch::new(true, false);
+        assert!(w.handle(t, Event::Active).is_empty());
     }
 }

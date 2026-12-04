@@ -77,7 +77,7 @@ pub fn run() -> i32 {
     super::dbus::spawn_watch(tx);
 
     let mut state = State::default();
-    let mut watch = Watch::new(cfg.lock_on_close);
+    let mut watch = Watch::new(cfg.lock_on_close, false);
     let mut child: Option<Child> = None;
     let mut last_reload = Instant::now();
 
@@ -127,6 +127,12 @@ pub fn run() -> i32 {
                             watch.handle(now, Event::SaverExited { normal: true });
                         }
                     },
+                    Action::StopSaver => {
+                        if let Some(c) = child.as_ref() {
+                            // Safety: plain syscall on the pid of our own live child.
+                            unsafe { kill(c.id() as i32, SIGTERM) };
+                        }
+                    }
                     Action::KillSaver => {
                         eprintln!("daemon: screensaver did not close on input, killing it");
                         if let Some(c) = child.as_mut() {
@@ -190,8 +196,11 @@ fn libc_pollfd(fd: i32) -> PollFd {
     PollFd { fd, events: 1 /* POLLIN */, revents: 0 }
 }
 
+const SIGTERM: i32 = 15;
+
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
