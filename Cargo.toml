@@ -1,7 +1,7 @@
 [package]
 name = "asciiglow"
 version = "0.1.0"
-license = "Unlicense"
+license = "MIT"
 edition = "2024"
 
 [dependencies]

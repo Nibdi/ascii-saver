@@ -28,7 +28,7 @@ background (flowers, jellyfish, fire, fireworks, ink in water) look best.
 - **Settings window** with a live preview and a one-line explanation per setting.
 - **Light:** on Windows it used about 0.25% CPU while running (details in the
   [FAQ](#faq)).
-- **Free:** public domain (Unlicense), written in Rust.
+- **Free and open source:** MIT licence, written in Rust.
 
 Runs on Windows 10/11 and on Wayland desktops with layer shell: COSMIC, KDE
 Plasma, Sway, Hyprland, niri and other wlroots desktops (not GNOME or X11).
@@ -187,6 +187,6 @@ all here, and the release zip is built by GitHub Actions from this repository.
 
 ## Licence
 
-The code is released into the public domain under the Unlicense (see
-[`LICENSE`](LICENSE)). The bundled example clip, the demo clips and the font
-keep their own licences, listed under Credits.
+The code is released under the MIT licence (see [`LICENSE`](LICENSE)). The
+bundled example clips, the demo GIF's clips and the font keep their own
+licences, listed under Credits.

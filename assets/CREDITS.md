@@ -27,4 +27,4 @@ used under the Pexels licence: https://www.pexels.com/license/):
 ## assets/icon
 
 The ASCII Glow icon, made for this project with `assets/icon/make_icon.py`
-(public domain, like the code).
+(MIT, like the code).
