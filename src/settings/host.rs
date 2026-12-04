@@ -2,6 +2,7 @@
 
 use super::model::{classify, Change};
 use super::preparer::Preparer;
+use super::screens;
 use super::sidebar;
 use super::ui;
 use crate::anim::{Content, Director, Instance};
@@ -20,9 +21,6 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 const FONT: &[u8] = include_bytes!("../../assets/DejaVuSansMono.ttf");
-/// The preview is laid out exactly like the OLED.
-const PREVIEW_W: u32 = 3440;
-const PREVIEW_H: u32 = 1440;
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Wait this long after the last edit before restarting or re-preparing.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -37,6 +35,8 @@ struct Gfx {
     egui_rend: egui_wgpu::Renderer,
     preview_view: wgpu::TextureView,
     preview_id: egui::TextureId,
+    /// Pixel size of `preview_view`.
+    preview_size: (u32, u32),
 }
 
 /// The preview's drawing state for the currently prepared example.
@@ -47,6 +47,8 @@ struct Preview {
     clip: VideoGrids,
     /// Cell size of the atlas and grid this preview was built with.
     cell: (u32, u32),
+    /// Screen size (pixels) the grid and renderer were built for.
+    size: (u32, u32),
 }
 
 struct Host {
@@ -70,11 +72,15 @@ struct Host {
     examples: Vec<Option<PathBuf>>,
     /// Which built-in clip the preview plays (EXAMPLES index).
     clip: usize,
+    /// Distinct connected screen sizes the preview can be laid out for.
+    screens: Vec<(u32, u32)>,
+    /// The chosen entry of `screens`.
+    screen: usize,
     latest_gen: u64,
     /// Generation of the conversion the preview shows now.
     shown_gen: u64,
-    /// Config snapshot per requested generation, oldest first.
-    requested: Vec<(u64, Config)>,
+    /// Config snapshot and screen size per requested generation, oldest first.
+    requested: Vec<(u64, Config, (u32, u32))>,
     prep_error: Option<String>,
     pending: Option<(Instant, Change)>,
     fullscreen: bool,
@@ -111,6 +117,8 @@ pub fn run(path: PathBuf) {
         }
         Err(e) => eprintln!("settings: could not list monitors: {e}"),
     }
+    let screens = screens::screens(&monitors);
+    let screen = screens::default_index(&screens, &monitors, &cfg);
     let egui_ctx = egui::Context::default();
     // Once here: the style lives in the context, and nothing else sets it.
     ui::apply_style(&egui_ctx);
@@ -131,6 +139,8 @@ pub fn run(path: PathBuf) {
         preparer,
         examples,
         clip,
+        screens,
+        screen,
         latest_gen: 0,
         shown_gen: 0,
         requested: Vec::new(),
@@ -157,13 +167,37 @@ impl Host {
         config::normalized(&self.edited)
     }
 
+    fn screen_size(&self) -> (u32, u32) {
+        self.screens[self.screen]
+    }
+
     fn request_prepare(&mut self) {
         let cfg = self.effective();
+        let size = self.screen_size();
         let clip = self.examples.get(self.clip).cloned().flatten();
         if let (Some(p), Some(clip)) = (&self.preparer, clip) {
-            self.latest_gen = p.request(clip, GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H), cfg.video_fps);
-            self.requested.push((self.latest_gen, cfg));
+            self.latest_gen = p.request(clip, GridParams::from_config(&cfg, size.0, size.1), cfg.video_fps);
+            self.requested.push((self.latest_gen, cfg, size));
         }
+    }
+
+    /// Lay the preview out for screen `i`: a texture of that size, the old
+    /// grid dropped (it never draws into the new texture), and a new conversion.
+    fn set_screen(&mut self, i: usize) {
+        self.screen = i;
+        self.preview = None;
+        let size = self.screen_size();
+        if let Some(gfx) = self.gfx.as_mut() {
+            gfx.preview_view = preview_texture(&gfx.device, size);
+            gfx.egui_rend.update_egui_texture_from_wgpu_texture(
+                &gfx.device,
+                &gfx.preview_view,
+                wgpu::FilterMode::Linear,
+                gfx.preview_id,
+            );
+            gfx.preview_size = size;
+        }
+        self.request_prepare();
     }
 
     fn new_director(cfg: &Config, params: &GridParams, clip: &VideoGrids) -> Director {
@@ -183,9 +217,8 @@ impl Host {
     fn accept_prepared(&mut self) {
         let Some(result) = self.preparer.as_ref().and_then(|p| p.poll()) else { return };
         let (generation, result) = result;
-        let Some(built) = take_snapshot(&mut self.requested, generation) else { return };
-        // Stale results only help while nothing is shown yet.
-        if generation != self.latest_gen && self.preview.is_some() {
+        let Some((built, size)) = take_snapshot(&mut self.requested, generation) else { return };
+        if !usable(size, self.screen_size(), generation, self.latest_gen, self.preview.is_some()) {
             return;
         }
         match result {
@@ -196,19 +229,19 @@ impl Host {
                 // Grid and atlas follow the config the clip was converted with.
                 let cell = (built.cell_width, built.cell_height);
                 let cfg = preview_config(cell, &self.effective());
-                let params = GridParams::from_config(&built, PREVIEW_W, PREVIEW_H);
+                let params = GridParams::from_config(&built, size.0, size.1);
                 let atlas = Atlas::build(FONT, cell.0, cell.1);
                 let renderer = Renderer::new(
                     &gfx.device,
                     &gfx.queue,
                     PREVIEW_FORMAT,
-                    PREVIEW_W,
-                    PREVIEW_H,
+                    size.0,
+                    size.1,
                     &atlas,
                     cfg.bloom_strength,
                 );
                 let director = Self::new_director(&cfg, &params, &clip);
-                self.preview = Some(Preview { renderer, director, params, clip, cell });
+                self.preview = Some(Preview { renderer, director, params, clip, cell, size });
                 self.shown_gen = generation;
             }
         }
@@ -251,6 +284,9 @@ impl Host {
     fn draw_preview(&mut self, now: Instant, dt: f32) {
         let cfg = self.effective();
         let (Some(p), Some(gfx)) = (self.preview.as_mut(), self.gfx.as_ref()) else { return };
+        if p.size != gfx.preview_size {
+            return;
+        }
         if p.director.wants_next() {
             p.director.set_next(Content::Video(p.clip.clone()));
         }
@@ -261,16 +297,19 @@ impl Host {
         let used_w = (p.params.cols * p.cell.0) as f32;
         let used_h = (p.params.rows * p.cell.1) as f32;
         let offset = [
-            (PREVIEW_W as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
-            (PREVIEW_H as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
+            (p.size.0 as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
+            (p.size.1 as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
         ];
         p.renderer.render(&gfx.device, &gfx.queue, &gfx.preview_view, &self.instances, offset);
     }
 
     fn ui(&mut self, root: &mut egui::Ui) {
         let Some(gfx) = &self.gfx else { return };
-        let image = egui::load::SizedTexture::new(gfx.preview_id, [PREVIEW_W as f32, PREVIEW_H as f32]);
-        let aspect = PREVIEW_H as f32 / PREVIEW_W as f32;
+        let (pw, ph) = gfx.preview_size;
+        let image = egui::load::SizedTexture::new(gfx.preview_id, [pw as f32, ph as f32]);
+        let aspect = ph as f32 / pw as f32;
+        // Window width in points: the preview shrinks before the settings do.
+        let preview_w = screens::preview_width(root.ctx().content_rect().width());
 
         if self.fullscreen {
             let mut leave = false;
@@ -318,7 +357,8 @@ impl Host {
             && (self.pending.is_some() || self.preview.is_none() && self.prep_error.is_none() || self.prep_error.is_none() && self.shown_gen != self.latest_gen);
         let mut go_full = false;
         let mut pick = None;
-        egui::Panel::right("preview").exact_size(640.0).resizable(false).show(root, |ui| {
+        let mut pick_screen = None;
+        egui::Panel::right("preview").exact_size(preview_w).resizable(false).show(root, |ui| {
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Preview").weak());
             ui.horizontal(|ui| {
@@ -326,6 +366,13 @@ impl Host {
                     let ok = self.examples.get(i).is_some_and(Option::is_some);
                     if ui.add_enabled(ok, egui::Button::selectable(self.clip == i, ex.name)).clicked() && self.clip != i {
                         pick = Some(i);
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (i, &(w, h)) in self.screens.iter().enumerate() {
+                    if ui.add(egui::Button::selectable(i == self.screen, screens::label(w, h))).clicked() && i != self.screen {
+                        pick_screen = Some(i);
                     }
                 }
             });
@@ -415,6 +462,10 @@ impl Host {
         }
         if let Some(i) = pick {
             self.clip = i;
+        }
+        if let Some(i) = pick_screen {
+            self.set_screen(i);
+        } else if pick.is_some() {
             self.request_prepare();
         }
     }
@@ -493,7 +544,7 @@ impl Host {
             .with_title("ASCII Glow Settings")
             .with_window_icon(crate::icon::window_icon())
             .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(1000.0, 560.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(screens::MIN_WINDOW.0, screens::MIN_WINDOW.1))
             // Windows shows a new window white until its first frame:
             // start hidden, draw once, then show (see resumed).
             .with_visible(!cfg!(windows));
@@ -532,20 +583,10 @@ impl Host {
             Some(device.limits().max_texture_dimension_2d as usize),
         );
         let mut egui_rend = egui_wgpu::Renderer::new(&device, config.format, egui_wgpu::RendererOptions::default());
-        let preview_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("preview"),
-                size: wgpu::Extent3d { width: PREVIEW_W, height: PREVIEW_H, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: PREVIEW_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let preview_size = self.screen_size();
+        let preview_view = preview_texture(&device, preview_size);
         let preview_id = egui_rend.register_native_texture(&device, &preview_view, wgpu::FilterMode::Linear);
-        Gfx { window, surface, device, queue, config, egui_state, egui_rend, preview_view, preview_id }
+        Gfx { window, surface, device, queue, config, egui_state, egui_rend, preview_view, preview_id, preview_size }
     }
 }
 
@@ -604,10 +645,32 @@ impl ApplicationHandler for Host {
     }
 }
 
-/// The config snapshot a conversion was requested with. Drops it and any
-/// older snapshots, which can no longer arrive as newer results.
-fn take_snapshot(requested: &mut Vec<(u64, Config)>, generation: u64) -> Option<Config> {
-    let found = requested.iter().position(|r| r.0 == generation).map(|i| requested[i].1.clone());
+/// The off-screen texture the preview renders into, `size` pixels.
+fn preview_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: PREVIEW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// Whether a finished conversion may become the preview: it must be built for
+/// the screen size chosen now, and be the newest request unless nothing is shown.
+fn usable(built: (u32, u32), current: (u32, u32), generation: u64, latest: u64, showing: bool) -> bool {
+    built == current && (generation == latest || !showing)
+}
+
+/// The config snapshot and screen size a conversion was requested with. Drops
+/// it and any older snapshots, which can no longer arrive as newer results.
+fn take_snapshot(requested: &mut Vec<(u64, Config, (u32, u32))>, generation: u64) -> Option<(Config, (u32, u32))> {
+    let found = requested.iter().position(|r| r.0 == generation).map(|i| (requested[i].1.clone(), requested[i].2));
     requested.retain(|r| r.0 > generation);
     found
 }
@@ -633,10 +696,26 @@ mod tests {
 
     #[test]
     fn snapshot_matches_generation() {
-        let mut req = vec![(1, cfg_w(12)), (2, cfg_w(16)), (3, cfg_w(20))];
-        assert_eq!(take_snapshot(&mut req, 2).unwrap().cell_width, 16);
+        let mut req = vec![(1, cfg_w(12), (1920, 1080)), (2, cfg_w(16), (3440, 1440)), (3, cfg_w(20), (1920, 1080))];
+        let (c, size) = take_snapshot(&mut req, 2).unwrap();
+        assert_eq!((c.cell_width, size), (16, (3440, 1440)));
         assert_eq!(req.iter().map(|r| r.0).collect::<Vec<_>>(), vec![3]);
         assert!(take_snapshot(&mut req, 1).is_none());
+    }
+
+    #[test]
+    fn usable_needs_current_size() {
+        let a = (3440, 1440);
+        let b = (1920, 1080);
+        // Newest request for the current size.
+        assert!(usable(a, a, 5, 5, true));
+        // Older request: only while nothing is shown.
+        assert!(!usable(a, a, 4, 5, true));
+        assert!(usable(a, a, 4, 5, false));
+        // Built for another screen size: never, even with nothing shown
+        // (the preview is dropped on a screen switch, so `showing` is false).
+        assert!(!usable(a, b, 4, 5, false));
+        assert!(!usable(a, b, 5, 5, true));
     }
 
     #[test]
