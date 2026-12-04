@@ -69,7 +69,13 @@ fn linux_flags() -> bool {
     if std::env::args().any(|a| a == "--check") {
         match wl::desktop_mode() {
             Ok(wl::Mode::LayerShell) => println!("Supported (layer shell)."),
-            Ok(wl::Mode::Gnome) => println!("Supported (GNOME mode)."),
+            Ok(wl::Mode::Gnome) => {
+                println!("Supported (GNOME mode).");
+                let cfg = config::load_or_create(&config::default_config_path());
+                if let Some(w) = screen_off::gnome_suspend_warning(cfg.screen_off_ms()) {
+                    println!("{w}");
+                }
+            }
             Err(reason) => {
                 eprintln!("{}", wl::unsupported_message(&reason));
                 std::process::exit(1);
@@ -79,24 +85,24 @@ fn linux_flags() -> bool {
     }
     if std::env::args().any(|a| a == "--install-screen-off") {
         let cfg = config::load_or_create(&config::default_config_path());
-        match screen_off::take_over(&screen_off::cosmic_file(), &screen_off::orig_file(), cfg.screen_off_ms()) {
-            Ok(o @ screen_off::Outcome::Changed { .. }) => println!(
+        match screen_off::install(cfg.screen_off_ms()) {
+            Ok((b, o @ screen_off::Outcome::Changed { .. })) => println!(
                 "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",
-                screen_off::describe(&o)
+                screen_off::describe_for(b, &o)
             ),
-            Ok(o) => println!("{}", screen_off::describe(&o)),
+            Ok((b, o)) => println!("{}", screen_off::describe_for(b, &o)),
             Err(e) => {
-                eprintln!("could not change COSMIC screen-off: {e}");
+                eprintln!("could not change screen-off: {e}");
                 std::process::exit(1);
             }
         }
         return true;
     }
     if std::env::args().any(|a| a == "--restore-screen-off") {
-        match screen_off::restore(&screen_off::cosmic_file(), &screen_off::orig_file()) {
-            Ok(o) => println!("{}", screen_off::describe(&o).replace("changed from", "set back from")),
+        match screen_off::uninstall() {
+            Ok((b, o)) => println!("{}", screen_off::describe_for(b, &o).replace("changed from", "set back from")),
             Err(e) => {
-                eprintln!("could not restore COSMIC screen-off: {e}");
+                eprintln!("could not restore screen-off: {e}");
                 std::process::exit(1);
             }
         }

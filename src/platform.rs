@@ -21,9 +21,11 @@ pub fn after_save(cfg: &Config) -> Option<String> {
     {
         use crate::screen_off;
         let ms = cfg.screen_off_ms();
+        if !screen_off::cosmic_file().exists() {
+            return Some(gnome_or_other_note(ms));
+        }
         match screen_off::sync(&screen_off::cosmic_file(), &screen_off::orig_file(), ms) {
             Ok(true) => Some(format!("Saved. COSMIC screen-off set to {} min.", ms / 60_000)),
-            Ok(false) if !screen_off::cosmic_file().exists() => Some(format!("Saved. {}", screen_off::not_cosmic_note(ms))),
             Ok(false) => Some("Saved.".into()),
             Err(e) => Some(format!("Saved, but COSMIC screen-off could not be updated: {e}")),
         }
@@ -35,4 +37,25 @@ pub fn after_save(cfg: &Config) -> Option<String> {
         let _ = cfg;
         Some("Saved.".into())
     }
+}
+
+/// Save note when COSMIC's file is absent: GNOME (kept in step, plus the suspend
+/// warning) or another desktop (the generic advice).
+#[cfg(target_os = "linux")]
+fn gnome_or_other_note(ms: u64) -> String {
+    use crate::screen_off;
+    let taken = screen_off::gnome_taken_over();
+    if !taken && !matches!(crate::wl::desktop_mode(), Ok(crate::wl::Mode::Gnome)) {
+        return format!("Saved. {}", screen_off::not_cosmic_note(ms));
+    }
+    let mut note = match screen_off::gnome_sync(ms) {
+        Ok(true) => format!("Saved. GNOME screen-off set to {} min.", ms.div_ceil(60_000)),
+        Ok(false) => format!("Saved. {}", screen_off::not_cosmic_note(ms)),
+        Err(e) => format!("Saved, but GNOME screen-off could not be updated: {e}"),
+    };
+    if let Some(w) = screen_off::gnome_suspend_warning(ms) {
+        note.push(' ');
+        note.push_str(&w);
+    }
+    note
 }

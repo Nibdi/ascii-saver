@@ -1,5 +1,7 @@
-//! COSMIC's screen-off time: take it over on install, keep it in step with the
-//! screensaver's minutes, and restore the original on uninstall.
+//! The desktop's screen-off time: take it over on install, keep it in step with
+//! the screensaver's minutes, and restore the original on uninstall. COSMIC uses
+//! its settings file; GNOME uses gsettings (idle-delay). Also warns when GNOME
+//! would suspend before the screensaver ends.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -116,6 +118,219 @@ pub fn describe(o: &Outcome) -> String {
     }
 }
 
+// ---- GNOME (gsettings) ----
+
+/// Which desktop's screen-off setting we manage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backend {
+    Cosmic,
+    Gnome,
+    /// Neither: nothing of ours to set.
+    Other,
+}
+
+/// COSMIC if its file exists (no desktop check), else GNOME in GNOME mode, else neither.
+pub fn backend() -> Backend {
+    if cosmic_file().exists() {
+        Backend::Cosmic
+    } else if matches!(crate::wl::desktop_mode(), Ok(crate::wl::Mode::Gnome)) {
+        Backend::Gnome
+    } else {
+        Backend::Other
+    }
+}
+
+/// Where GNOME's original idle-delay (seconds) is kept until uninstall.
+pub fn gnome_orig_file() -> PathBuf {
+    home().join(".local/share/asciiglow/gnome-idle-delay.orig")
+}
+
+/// `uint32 300` -> Some(300). Anything else -> None.
+pub fn parse_idle_delay(out: &str) -> Option<u64> {
+    out.trim().strip_prefix("uint32")?.trim().parse().ok()
+}
+
+/// Read a gsettings value; the error is a readable reason.
+fn gsettings_get(schema: &str, key: &str) -> Result<String, String> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", schema, key])
+        .output()
+        .map_err(|e| format!("gsettings could not run: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("gsettings get {key} failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn gsettings_set_idle_delay(secs: u64) -> Result<(), String> {
+    let out = std::process::Command::new("gsettings")
+        .args(["set", IDLE_SCHEMA, IDLE_KEY, &secs.to_string()])
+        .output()
+        .map_err(|e| format!("gsettings could not run: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("gsettings set failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+const IDLE_SCHEMA: &str = "org.gnome.desktop.session";
+const IDLE_KEY: &str = "idle-delay";
+const POWER_SCHEMA: &str = "org.gnome.settings-daemon.plugins.power";
+
+fn gnome_get_idle() -> Result<String, String> {
+    gsettings_get(IDLE_SCHEMA, IDLE_KEY)
+}
+
+fn secs_up(ms: u64) -> u64 {
+    ms.div_ceil(1000)
+}
+
+/// GNOME take over with gsettings behind `get` / `set` (tests pass fakes).
+fn gnome_take_over_with(
+    orig: &Path,
+    ms: u64,
+    get: &dyn Fn() -> Result<String, String>,
+    set: &dyn Fn(u64) -> Result<(), String>,
+) -> io::Result<Outcome> {
+    let text = match get() {
+        Ok(t) => t,
+        Err(e) => return Ok(Outcome::Unchanged(format!("GNOME screen-off could not be read ({e}); left as it is."))),
+    };
+    let from = match parse_idle_delay(&text) {
+        Some(0) => return Ok(Outcome::Unchanged("GNOME screen-off is set to never; left as it is.".into())),
+        Some(v) => v,
+        None => return Ok(Outcome::Unchanged(format!("GNOME screen-off has an unknown value ({}); not changed.", text.trim()))),
+    };
+    let to = secs_up(ms);
+    let created = !orig.exists();
+    if created {
+        if let Some(dir) = orig.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(orig, from.to_string())?;
+    }
+    if from == to {
+        return Ok(Outcome::Unchanged(format!("GNOME screen-off is already {}.", minutes(ms))));
+    }
+    if let Err(e) = set(to) {
+        if created {
+            let _ = std::fs::remove_file(orig);
+        }
+        return Ok(Outcome::Unchanged(format!("GNOME screen-off could not be changed ({e}); left as it is.")));
+    }
+    Ok(Outcome::Changed { from_ms: from * 1000, to_ms: to * 1000 })
+}
+
+/// GNOME restore with gsettings behind `get` / `set`.
+fn gnome_restore_with(
+    orig: &Path,
+    get: &dyn Fn() -> Result<String, String>,
+    set: &dyn Fn(u64) -> Result<(), String>,
+) -> io::Result<Outcome> {
+    let Some(text) = read(orig)? else {
+        return Ok(Outcome::Unchanged("No saved GNOME screen-off value; screen-off left as it is.".into()));
+    };
+    let Ok(to) = text.trim().parse::<u64>() else {
+        return Ok(Outcome::Unchanged(format!("Saved GNOME screen-off value is unreadable ({}); left as it is.", text.trim())));
+    };
+    let from = get().ok().and_then(|t| parse_idle_delay(&t)).unwrap_or(0);
+    if let Err(e) = set(to) {
+        return Ok(Outcome::Unchanged(format!("GNOME screen-off could not be restored ({e}); left as it is.")));
+    }
+    std::fs::remove_file(orig)?;
+    Ok(Outcome::Changed { from_ms: from * 1000, to_ms: to * 1000 })
+}
+
+/// GNOME sync with a setter. Returns whether it wrote.
+fn gnome_sync_with(orig: &Path, ms: u64, set: &dyn Fn(u64) -> Result<(), String>) -> io::Result<bool> {
+    if !orig.exists() {
+        return Ok(false);
+    }
+    set(secs_up(ms)).map_err(io::Error::other)?;
+    Ok(true)
+}
+
+pub fn gnome_take_over(ms: u64) -> io::Result<Outcome> {
+    gnome_take_over_with(&gnome_orig_file(), ms, &gnome_get_idle, &gsettings_set_idle_delay)
+}
+
+pub fn gnome_restore() -> io::Result<Outcome> {
+    gnome_restore_with(&gnome_orig_file(), &gnome_get_idle, &gsettings_set_idle_delay)
+}
+
+pub fn gnome_sync(ms: u64) -> io::Result<bool> {
+    gnome_sync_with(&gnome_orig_file(), ms, &gsettings_set_idle_delay)
+}
+
+/// True when GNOME's idle-delay is ours to keep in step (taken over, not yet restored).
+pub fn gnome_taken_over() -> bool {
+    gnome_orig_file().exists()
+}
+
+/// The last word of a gsettings number: `900` or `uint32 900`.
+fn parse_secs(out: &str) -> Option<u64> {
+    out.split_whitespace().last()?.parse().ok()
+}
+
+/// Warn when GNOME would suspend before the screensaver ends. `ac` and `battery` are
+/// the raw sleep-inactive type text (`'suspend'`, `'nothing'`) and timeout in seconds.
+pub fn suspend_warning(ac: (&str, u64), battery: (&str, u64), screen_off_ms: u64) -> Option<String> {
+    let early = |(kind, secs): (&str, u64)| kind.trim() != "'nothing'" && secs > 0 && secs * 1000 < screen_off_ms;
+    let (secs, power) = if early(ac) {
+        (ac.1, "mains power")
+    } else if early(battery) {
+        (battery.1, "battery")
+    } else {
+        return None;
+    };
+    Some(format!(
+        "GNOME suspends after {} min idle (on {power}), before the screensaver ends. \
+         Raise it in Settings > Power, or set a shorter screensaver run time.",
+        secs.div_ceil(60)
+    ))
+}
+
+/// Read GNOME's suspend settings and warn if needed. None when fine or unreadable.
+pub fn gnome_suspend_warning(screen_off_ms: u64) -> Option<String> {
+    let power = |kind: &str, timeout: &str| -> Option<(String, u64)> {
+        Some((gsettings_get(POWER_SCHEMA, kind).ok()?, parse_secs(&gsettings_get(POWER_SCHEMA, timeout).ok()?)?))
+    };
+    let ac = power("sleep-inactive-ac-type", "sleep-inactive-ac-timeout")?;
+    let bat = power("sleep-inactive-battery-type", "sleep-inactive-battery-timeout")?;
+    suspend_warning((&ac.0, ac.1), (&bat.0, bat.1), screen_off_ms)
+}
+
+/// One line for GNOME's install or uninstall output.
+pub fn describe_gnome(o: &Outcome) -> String {
+    match o {
+        Outcome::Changed { from_ms, to_ms } => {
+            format!("GNOME screen-off changed from {} to {}.", minutes(*from_ms), minutes(*to_ms))
+        }
+        Outcome::Unchanged(why) => why.clone(),
+    }
+}
+
+/// `describe` for whichever desktop the outcome came from.
+pub fn describe_for(b: Backend, o: &Outcome) -> String {
+    if b == Backend::Gnome { describe_gnome(o) } else { describe(o) }
+}
+
+/// Install: take over the screen-off time of the desktop we are on.
+pub fn install(ms: u64) -> io::Result<(Backend, Outcome)> {
+    let b = backend();
+    let o = if b == Backend::Gnome { gnome_take_over(ms)? } else { take_over(&cosmic_file(), &orig_file(), ms)? };
+    Ok((b, o))
+}
+
+/// Uninstall: put back whatever we took over (a saved GNOME value needs no desktop check).
+pub fn uninstall() -> io::Result<(Backend, Outcome)> {
+    if !cosmic_file().exists() && gnome_taken_over() {
+        return Ok((Backend::Gnome, gnome_restore()?));
+    }
+    Ok((Backend::Cosmic, restore(&cosmic_file(), &orig_file())?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +423,138 @@ mod tests {
     fn describe_change() {
         let s = describe(&Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 });
         assert!(s.contains("from 5 min to 35 min"), "{s}");
+    }
+
+    // ---- GNOME ----
+
+    use std::cell::RefCell;
+
+    fn gsetup() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let o = d.path().join("share/gnome.orig");
+        (d, o)
+    }
+
+    #[test]
+    fn idle_delay_parse() {
+        assert_eq!(parse_idle_delay("uint32 300\n"), Some(300));
+        assert_eq!(parse_idle_delay("uint32 0"), Some(0));
+        assert_eq!(parse_idle_delay("garbage"), None);
+        assert_eq!(parse_idle_delay("uint32 x"), None);
+        assert_eq!(parse_idle_delay(""), None);
+    }
+
+    #[test]
+    fn gnome_take_over_saves_and_sets() {
+        let (_d, o) = gsetup();
+        let set_to = RefCell::new(None);
+        let out = gnome_take_over_with(&o, 35 * 60_000 + 1, &|| Ok("uint32 300".into()), &|s| {
+            *set_to.borrow_mut() = Some(s);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*set_to.borrow(), Some(2101)); // rounded up
+        assert_eq!(out, Outcome::Changed { from_ms: 300_000, to_ms: 2_101_000 });
+        assert_eq!(fs::read_to_string(&o).unwrap(), "300");
+        assert!(describe_gnome(&out).starts_with("GNOME screen-off changed from 5 min"));
+    }
+
+    #[test]
+    fn gnome_second_take_over_keeps_original() {
+        let (_d, o) = gsetup();
+        gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Ok(())).unwrap();
+        gnome_take_over_with(&o, 2_400_000, &|| Ok("uint32 2100".into()), &|_| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&o).unwrap(), "300");
+    }
+
+    #[test]
+    fn gnome_never_unknown_and_failure_left_alone() {
+        let (_d, o) = gsetup();
+        let set = |_| -> Result<(), String> { panic!("must not set") };
+        for got in [Ok("uint32 0".to_string()), Ok("weird".into()), Err("no gsettings".into())] {
+            let out = gnome_take_over_with(&o, 2_100_000, &|| got.clone(), &set).unwrap();
+            assert!(matches!(out, Outcome::Unchanged(_)));
+            assert!(describe_gnome(&out).contains("GNOME"));
+            assert!(!o.exists());
+        }
+    }
+
+    #[test]
+    fn gnome_set_failure_forgets_new_original() {
+        let (_d, o) = gsetup();
+        let out = gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Err("boom".into())).unwrap();
+        assert!(matches!(out, Outcome::Unchanged(_)));
+        assert!(!o.exists());
+    }
+
+    #[test]
+    fn gnome_same_value_unchanged() {
+        let (_d, o) = gsetup();
+        let out = gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 2100".into()), &|_| panic!("no set")).unwrap();
+        assert_eq!(describe_gnome(&out), "GNOME screen-off is already 35 min.");
+    }
+
+    #[test]
+    fn gnome_restore_puts_back() {
+        let (_d, o) = gsetup();
+        gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Ok(())).unwrap();
+        let set_to = RefCell::new(None);
+        let out = gnome_restore_with(&o, &|| Ok("uint32 2100".into()), &|s| {
+            *set_to.borrow_mut() = Some(s);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*set_to.borrow(), Some(300));
+        assert_eq!(out, Outcome::Changed { from_ms: 2_100_000, to_ms: 300_000 });
+        assert!(!o.exists());
+    }
+
+    #[test]
+    fn gnome_restore_without_orig_or_on_failure_unchanged() {
+        let (_d, o) = gsetup();
+        assert!(matches!(gnome_restore_with(&o, &|| Ok("uint32 1".into()), &|_| Ok(())).unwrap(), Outcome::Unchanged(_)));
+        fs::create_dir_all(o.parent().unwrap()).unwrap();
+        fs::write(&o, "300").unwrap();
+        let out = gnome_restore_with(&o, &|| Ok("uint32 1".into()), &|_| Err("boom".into())).unwrap();
+        assert!(matches!(out, Outcome::Unchanged(_)));
+        assert!(o.exists(), "kept so a later restore can retry");
+    }
+
+    #[test]
+    fn gnome_sync_only_when_taken_over() {
+        let (_d, o) = gsetup();
+        let set_to = RefCell::new(None);
+        let set = |s| {
+            *set_to.borrow_mut() = Some(s);
+            Ok(())
+        };
+        assert!(!gnome_sync_with(&o, 2_400_000, &set).unwrap());
+        assert_eq!(*set_to.borrow(), None);
+        gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Ok(())).unwrap();
+        assert!(gnome_sync_with(&o, 2_400_000, &set).unwrap());
+        assert_eq!(*set_to.borrow(), Some(2400));
+    }
+
+    #[test]
+    fn suspend_warning_cases() {
+        let off = 35 * 60_000;
+        let w = suspend_warning(("'suspend'", 900), ("'nothing'", 0), off).unwrap();
+        assert!(w.contains("15 min") && w.contains("mains power"), "{w}");
+        assert_eq!(
+            w,
+            "GNOME suspends after 15 min idle (on mains power), before the screensaver ends. Raise it in Settings > Power, or set a shorter screensaver run time."
+        );
+        assert_eq!(suspend_warning(("'nothing'", 900), ("'nothing'", 900), off), None);
+        assert_eq!(suspend_warning(("'suspend'", 0), ("'suspend'", 0), off), None);
+        assert_eq!(suspend_warning(("'suspend'", 3600), ("'suspend'", 3600), off), None);
+        let b = suspend_warning(("'nothing'", 900), ("'suspend'", 600), off).unwrap();
+        assert!(b.contains("10 min") && b.contains("battery"), "{b}");
+    }
+
+    #[test]
+    fn parse_secs_forms() {
+        assert_eq!(parse_secs("900"), Some(900));
+        assert_eq!(parse_secs("uint32 900"), Some(900));
+        assert_eq!(parse_secs("x"), None);
     }
 }
