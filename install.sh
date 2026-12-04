@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Install ASCII Saver for the current user (no sudo).
+# Install ASCII Glow for the current user (no sudo).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BIN="$HOME/.local/bin/ascii-saver"
+BIN="$HOME/.local/bin/asciiglow"
 APPS="$HOME/.local/share/applications"
 AUTOSTART="$HOME/.config/autostart"
-CACHE="$HOME/.cache/ascii-saver"
+CACHE="$HOME/.cache/asciiglow"
+ICON="$HOME/.local/share/icons/hicolor/256x256/apps/asciiglow.png"
 
 # Stop a running copy, found by the pid file it wrote, only if that pid is
 # still this mode (a stale pid may now belong to another program, or to an
@@ -15,7 +16,7 @@ stop() {
     local pidfile="$CACHE/$1.pid" pid
     [ -f "$pidfile" ] || return 0
     pid=$(cat "$pidfile")
-    if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "ascii-saver --$1"; then
+    if [ -r "/proc/$pid/cmdline" ] && tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -- "asciiglow --$1"; then
         kill "$pid" 2>/dev/null || true
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             [ -e "/proc/$pid" ] || break
@@ -33,15 +34,16 @@ echo "Building..."
 cargo build --release --quiet
 
 # Stop here on desktops that cannot run it (GNOME, X11), before touching anything.
-target/release/ascii-saver --check > /dev/null || exit 1
+target/release/asciiglow --check > /dev/null || exit 1
 
 stop daemon
 stop saver
-mkdir -p "$(dirname "$BIN")" "$APPS" "$AUTOSTART" "$CACHE"
+mkdir -p "$(dirname "$BIN")" "$APPS" "$AUTOSTART" "$CACHE" "$(dirname "$ICON")"
 rm -f "$BIN"
-cp target/release/ascii-saver "$BIN"
-sed "s|@BIN@|$BIN|" packaging/ascii-saver-settings.desktop > "$APPS/ascii-saver-settings.desktop"
-sed "s|@BIN@|$BIN|" packaging/ascii-saver-daemon.desktop > "$AUTOSTART/ascii-saver-daemon.desktop"
+cp target/release/asciiglow "$BIN"
+cp assets/icon/asciiglow-256.png "$ICON"
+sed "s|@BIN@|$BIN|" packaging/asciiglow-settings.desktop > "$APPS/asciiglow-settings.desktop"
+sed "s|@BIN@|$BIN|" packaging/asciiglow-daemon.desktop > "$AUTOSTART/asciiglow-daemon.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
 
 "$BIN" --install-screen-off
@@ -56,7 +58,7 @@ else
     setsid -f "$BIN" --daemon > "$CACHE/daemon.log" 2>&1 < /dev/null
 fi
 echo "Installed $BIN"
-echo "The screensaver watcher is running. Settings: ASCII Saver Settings in the app menu."
+echo "The screensaver watcher is running. Settings: ASCII Glow Settings in the app menu."
 case "${XDG_CURRENT_DESKTOP:-}" in
     *sway*|*Hyprland*|*niri*)
         echo "This desktop does not run autostart entries: add \"$BIN --daemon\" to its config to start it at login (see README)." ;;

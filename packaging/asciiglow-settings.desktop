@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=ASCII Saver Settings
+Name=ASCII Glow Settings
 Comment=Tune the ASCII screensaver with a live preview
 Exec=@BIN@ --settings
-Icon=preferences-desktop-screensaver
+Icon=asciiglow
+StartupWMClass=asciiglow-settings
 Terminal=false
 Categories=Settings;

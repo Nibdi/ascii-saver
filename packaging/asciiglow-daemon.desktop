@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=ASCII Saver
+Name=ASCII Glow
 Comment=Starts the ASCII screensaver when the computer is idle
 Exec=@BIN@ --daemon
+Icon=asciiglow
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

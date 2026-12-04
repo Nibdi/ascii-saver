@@ -458,6 +458,10 @@ impl Host {
             // Windows shows a new window white until its first frame:
             // start hidden, draw once, then show (see resumed).
             .with_visible(!cfg!(windows));
+        // Wayland app id, so the desktop matches the window to
+        // asciiglow-settings.desktop and shows its icon.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "asciiglow-settings", "");
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone()).expect("create surface");
