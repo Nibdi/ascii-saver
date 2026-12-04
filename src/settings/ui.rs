@@ -79,6 +79,9 @@ pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(212, 32, 63);
 
 /// The settings window's text sizes and colours. Call once at start-up.
 pub fn apply_style(ctx: &egui::Context) {
+    // The sidebar colours are dark-only. A fixed preference also makes egui
+    // ignore the OS theme, including later ThemeChanged events.
+    ctx.set_theme(egui::ThemePreference::Dark);
     ctx.all_styles_mut(|style| {
         for (text_style, size) in [
             (TextStyle::Body, 17.0),
@@ -452,5 +455,14 @@ mod tests {
         assert_eq!(s.text_styles[&egui::TextStyle::Small].size, 14.0);
         assert_eq!(s.text_styles[&egui::TextStyle::Heading].size, 28.0);
         assert_eq!(s.text_styles[&egui::TextStyle::Button].size, 17.0);
+    }
+
+    #[test]
+    fn apply_style_forces_dark_even_when_system_is_light() {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        let light = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
+        ctx.run_ui(light, |_| {}).textures_delta.clear();
+        assert!(ctx.global_style().visuals.dark_mode);
     }
 }

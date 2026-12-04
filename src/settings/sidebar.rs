@@ -44,6 +44,10 @@ pub fn sidebar(ui: &mut Ui, current: &mut Tab) {
             FontId::proportional(19.0),
             text_color,
         );
+        if response.has_focus() {
+            p.rect_stroke(rect, 8.0, ui.visuals().selection.stroke, StrokeKind::Inside);
+        }
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab.title()));
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -104,18 +108,14 @@ fn icon(p: &Painter, r: Rect, tab: Tab, color: Color32) {
             seg((12.0, 16.0), (12.0, 20.0));
         }
         Tab::Advanced => {
+            // A cog: outer ring, eight rectangular teeth, small hub.
+            p.circle_stroke(pt(12.0, 12.0), 7.0 * k, stroke);
             p.circle_stroke(pt(12.0, 12.0), 3.0 * k, stroke);
-            for (a, b) in [
-                ((12.0, 2.0), (12.0, 5.0)),
-                ((12.0, 19.0), (12.0, 22.0)),
-                ((2.0, 12.0), (5.0, 12.0)),
-                ((19.0, 12.0), (22.0, 12.0)),
-                ((4.9, 4.9), (7.0, 7.0)),
-                ((17.0, 17.0), (19.1, 19.1)),
-                ((4.9, 19.1), (7.0, 17.0)),
-                ((17.0, 7.0), (19.1, 4.9)),
-            ] {
-                seg(a, b);
+            for i in 0..8 {
+                let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                // Tooth corners as (radial, tangential) offsets from the centre.
+                let corner = |r: f32, t: f32| (12.0 + r * cos - t * sin, 12.0 + r * sin + t * cos);
+                poly(&[corner(7.0, -1.5), corner(9.5, -1.5), corner(9.5, 1.5), corner(7.0, 1.5), corner(7.0, -1.5)]);
             }
         }
     }
@@ -177,6 +177,29 @@ mod tests {
         };
         frame(&ctx, vec![button(true)], &mut tab);
         frame(&ctx, vec![button(false)], &mut tab);
+        assert_eq!(tab, Tab::Framing);
+    }
+
+    #[test]
+    fn keyboard_focus_and_enter_switch_tab() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::Look;
+        frame(&ctx, vec![], &mut tab);
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        // Tab moves focus Look -> Motion -> Framing.
+        for _ in 0..3 {
+            frame(&ctx, vec![key(egui::Key::Tab, true)], &mut tab);
+            frame(&ctx, vec![key(egui::Key::Tab, false)], &mut tab);
+        }
+        assert_eq!(tab, Tab::Look);
+        frame(&ctx, vec![key(egui::Key::Enter, true)], &mut tab);
+        frame(&ctx, vec![key(egui::Key::Enter, false)], &mut tab);
         assert_eq!(tab, Tab::Framing);
     }
 }
