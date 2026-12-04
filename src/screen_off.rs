@@ -17,7 +17,7 @@ pub fn cosmic_file() -> PathBuf {
 
 /// Where the original value is kept until uninstall.
 pub fn orig_file() -> PathBuf {
-    home().join(".local/share/ascii-saver/screen_off_time.orig")
+    home().join(".local/share/asciiglow/screen_off_time.orig")
 }
 
 fn home() -> PathBuf {

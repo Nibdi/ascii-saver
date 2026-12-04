@@ -142,7 +142,7 @@ impl Saver {
             let attrs = Window::default_attributes()
                 .with_position(monitor.position())
                 .with_visible(false)
-                .with_title("ASCII Saver")
+                .with_title("ASCII Glow")
                 .with_decorations(false)
                 .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));

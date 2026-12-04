@@ -111,14 +111,14 @@ fn linux_flags() -> bool {
 }
 
 /// Windows: there is no console, so messages go to
-/// %LOCALAPPDATA%\ascii-saver\ascii-saver.log (started fresh each run).
+/// %LOCALAPPDATA%\asciiglow\asciiglow.log (started fresh each run).
 #[cfg(windows)]
 fn log_to_file() {
     use std::os::windows::io::IntoRawHandle;
     use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     let dir = config::cache_dir();
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = logfile::open_log(&dir.join("ascii-saver.log"), 1024 * 1024) {
+    if let Ok(mut f) = logfile::open_log(&dir.join("asciiglow.log"), 1024 * 1024) {
         use std::io::Write;
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(f, "--- {} start: {} (pid {})", logfile::local_stamp(), args.join(" "), std::process::id());

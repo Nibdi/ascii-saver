@@ -66,7 +66,7 @@ impl App {
 
     fn init_gfx(&mut self, el: &ActiveEventLoop) -> Gfx {
         let attrs = Window::default_attributes()
-            .with_title("ASCII Saver")
+            .with_title("ASCII Glow")
             .with_inner_size(winit::dpi::LogicalSize::new(1600.0, 900.0));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let instance = wgpu::Instance::default();

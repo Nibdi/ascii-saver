@@ -209,7 +209,7 @@ impl Saver {
             return;
         }
         let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("ascii-saver"), Some(&output));
+        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("asciiglow"), Some(&output));
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);

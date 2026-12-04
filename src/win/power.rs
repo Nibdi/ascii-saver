@@ -105,7 +105,7 @@ pub fn sync_on_save(cfg: &crate::config::Config) -> String {
         return "Saved.".into();
     };
     match try_sync(cfg, &mut state) {
-        Ok(None) => "Saved. Display-off (or the power plan) was changed outside ASCII Saver, left as it is.".into(),
+        Ok(None) => "Saved. Display-off (or the power plan) was changed outside ASCII Glow, left as it is.".into(),
         Ok(Some(secs)) => match serde_json::to_string_pretty(&state).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
             Ok(()) => format!("Saved. Display-off set to {} min.", secs / 60),
             Err(e) => format!("Saved. Display-off set to {} min, but {} could not be updated: {e}", secs / 60, path.display()),
@@ -180,7 +180,7 @@ mod tests {
             version: 1,
             scheme: "381b4222-f694-41f0-9685-ff5bb260df2e".into(),
             prev: Prev { scrnsave: String::new(), active: "1".into(), timeout: "600".into(), display_off_ac: 600, secure: String::new() },
-            ours: Ours { scrnsave: r"C:\x\ascii-saver.scr".into(), timeout: "300".into(), display_off_ac: Some(ours_ac), secure: String::new() },
+            ours: Ours { scrnsave: r"C:\x\asciiglow.scr".into(), timeout: "300".into(), display_off_ac: Some(ours_ac), secure: String::new() },
         }
     }
 

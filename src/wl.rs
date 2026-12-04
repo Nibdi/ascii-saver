@@ -94,7 +94,7 @@ pub fn check_desktop() -> Result<(), String> {
 pub fn unsupported_message(reason: &str) -> String {
     format!(
         "This desktop is not supported: {reason}.\n\
-         ASCII Saver needs a Wayland desktop with layer shell and idle notify, such as\n\
+         ASCII Glow needs a Wayland desktop with layer shell and idle notify, such as\n\
          COSMIC, KDE Plasma 6, Sway, Hyprland or niri. GNOME and X11 sessions are not supported."
     )
 }

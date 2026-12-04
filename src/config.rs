@@ -134,10 +134,10 @@ pub fn paths_from(env: impl Fn(&str) -> Option<String>, windows: bool) -> Paths 
         let home = PathBuf::from(env("USERPROFILE").unwrap_or_else(|| r"C:\".to_string()));
         let roaming = env("APPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Roaming"));
         let local = env("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Local"));
-        Paths { config: roaming.join("ascii-saver").join("config.toml"), cache: local.join("ascii-saver"), home }
+        Paths { config: roaming.join("asciiglow").join("config.toml"), cache: local.join("asciiglow"), home }
     } else {
         let home = PathBuf::from(env("HOME").unwrap_or_else(|| "/".to_string()));
-        Paths { config: home.join(".config/ascii-saver/config.toml"), cache: home.join(".cache/ascii-saver"), home }
+        Paths { config: home.join(".config/asciiglow/config.toml"), cache: home.join(".cache/asciiglow"), home }
     }
 }
 
@@ -400,8 +400,8 @@ mod tests {
     fn linux_paths_unchanged() {
         let p = paths_from(env_of(&[("HOME", "/h")]), false);
         assert_eq!(p.home, PathBuf::from("/h"));
-        assert_eq!(p.config, PathBuf::from("/h/.config/ascii-saver/config.toml"));
-        assert_eq!(p.cache, PathBuf::from("/h/.cache/ascii-saver"));
+        assert_eq!(p.config, PathBuf::from("/h/.config/asciiglow/config.toml"));
+        assert_eq!(p.cache, PathBuf::from("/h/.cache/asciiglow"));
     }
 
     #[test]
@@ -411,16 +411,16 @@ mod tests {
             true,
         );
         assert_eq!(p.home, PathBuf::from(r"C:\U"));
-        assert_eq!(p.config, PathBuf::from(r"C:\U\A\Roaming").join("ascii-saver").join("config.toml"));
-        assert_eq!(p.cache, PathBuf::from(r"C:\U\A\Local").join("ascii-saver"));
+        assert_eq!(p.config, PathBuf::from(r"C:\U\A\Roaming").join("asciiglow").join("config.toml"));
+        assert_eq!(p.cache, PathBuf::from(r"C:\U\A\Local").join("asciiglow"));
     }
 
     #[test]
     fn windows_missing_env_falls_back_to_userprofile() {
         let p = paths_from(env_of(&[("USERPROFILE", r"C:\U")]), true);
         let home = PathBuf::from(r"C:\U");
-        assert_eq!(p.config, home.join("AppData").join("Roaming").join("ascii-saver").join("config.toml"));
-        assert_eq!(p.cache, home.join("AppData").join("Local").join("ascii-saver"));
+        assert_eq!(p.config, home.join("AppData").join("Roaming").join("asciiglow").join("config.toml"));
+        assert_eq!(p.cache, home.join("AppData").join("Local").join("asciiglow"));
     }
 
     #[test]
