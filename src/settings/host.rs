@@ -647,6 +647,13 @@ impl Host {
 }
 
 impl ApplicationHandler for Host {
+    /// Drop the window, GPU state and egui's clipboard while the Wayland
+    /// connection still exists: `run_app` closes it before returning, and a
+    /// clipboard thread left running after that crashes on exit.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.gfx = None;
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_none() {
             let gfx = self.init_gfx(el);
