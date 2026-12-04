@@ -50,6 +50,7 @@ fn gnome_or_other_note(ms: u64) -> String {
     }
     let mut note = match screen_off::gnome_sync(ms) {
         Ok(true) => format!("Saved. GNOME screen-off set to {} min.", ms.div_ceil(60_000)),
+        Ok(false) if taken => "Saved. GNOME screen-off left as you set it.".to_string(),
         Ok(false) => format!("Saved. {}", screen_off::not_cosmic_note(ms)),
         Err(e) => format!("Saved, but GNOME screen-off could not be updated: {e}"),
     };

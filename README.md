@@ -112,7 +112,7 @@ it was before install. Settings (`~/.config/asciiglow`) and the video cache
 |---|---|
 | COSMIC | tested, daily use |
 | GNOME 46 (Ubuntu 24.04) and GNOME 51 (Fedora 45) | tested (VM): GNOME mode, idle start, held off by video and apps, closes on input, lock, screen-off kept in step |
-| KDE Plasma 6.8 | tested (VM): idle start, saver covers the screen, closes on input, lock |
+| KDE Plasma 6.8 | tested (VM): idle start, saver covers the screen, closes on input, locks on the logind lock request the saver sends |
 | Hyprland 0.57 | tested (VM): idle start, saver covers the screen, closes on input |
 | niri 26.04 | tested (VM): idle start, saver covers the screen, closes on input |
 | Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
@@ -133,6 +133,9 @@ GNOME has no overlay layer for screensavers, so on GNOME ASCII Glow runs in
 - ASCII Glow never changes GNOME's automatic suspend. If suspend would start
   before the screensaver ends (common on laptops on battery), the settings
   window and `asciiglow --check` say so; raise it in Settings > Power.
+- GNOME locks the screen when it blanks, so moving the screen-off time also
+  moves GNOME's automatic lock (35 min with the defaults). Keep "Lock when the
+  screensaver closes" on to lock the screen when the screensaver ends.
 - Closing a window can count as activity for GNOME, which restarts the idle
   countdown.
 - If Ubuntu shows a gear menu at login, pick "Ubuntu" (Wayland), not
@@ -175,8 +178,9 @@ Logs from the watcher: `~/.cache/asciiglow/daemon.log`.
    quads with wgpu, then a bloom pass adds the glow. Fades, the slow drift and
    the transitions between clips are drawn live.
 3. **Act like a screensaver:** on Linux it covers the screens with layer shell
-   surfaces and starts on the compositor's idle notify; on Windows it is a
-   `.scr` that Windows starts itself.
+   surfaces and starts on the compositor's idle notify (on GNOME: fullscreen
+   windows, with idle time and inhibitors read from GNOME over D-Bus); on
+   Windows it is a `.scr` that Windows starts itself.
 
 Built with Rust, [wgpu](https://wgpu.rs), smithay-client-toolkit (Wayland) and
 [egui](https://www.egui.rs) (settings window).

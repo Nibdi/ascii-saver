@@ -85,9 +85,14 @@ pub fn restore(file: &Path, orig: &Path) -> io::Result<Outcome> {
 }
 
 /// After install, keep screen-off in step with new minutes. Returns whether it wrote.
+/// A screen-off the user set to "never" after install is left alone.
 pub fn sync(file: &Path, orig: &Path, ms: u64) -> io::Result<bool> {
-    if !orig.exists() || read(file)?.is_none() {
+    if !orig.exists() {
         return Ok(false);
+    }
+    match read(file)?.as_deref().map(parse) {
+        None | Some(Some(None)) => return Ok(false),
+        _ => {}
     }
     write_ms(file, ms)?;
     Ok(true)
@@ -242,10 +247,21 @@ fn gnome_restore_with(
     Ok(Outcome::Changed { from_ms: from * 1000, to_ms: to * 1000 })
 }
 
-/// GNOME sync with a setter. Returns whether it wrote.
-fn gnome_sync_with(orig: &Path, ms: u64, set: &dyn Fn(u64) -> Result<(), String>) -> io::Result<bool> {
+/// GNOME sync with gsettings behind `get` / `set`. Returns whether it wrote.
+/// A screen-off the user set to "never" (0) after install, or one that cannot
+/// be read, is left alone.
+fn gnome_sync_with(
+    orig: &Path,
+    ms: u64,
+    get: &dyn Fn() -> Result<String, String>,
+    set: &dyn Fn(u64) -> Result<(), String>,
+) -> io::Result<bool> {
     if !orig.exists() {
         return Ok(false);
+    }
+    match get().ok().and_then(|t| parse_idle_delay(&t)) {
+        None | Some(0) => return Ok(false),
+        Some(_) => {}
     }
     set(secs_up(ms)).map_err(io::Error::other)?;
     Ok(true)
@@ -260,7 +276,7 @@ pub fn gnome_restore() -> io::Result<Outcome> {
 }
 
 pub fn gnome_sync(ms: u64) -> io::Result<bool> {
-    gnome_sync_with(&gnome_orig_file(), ms, &gsettings_set_idle_delay)
+    gnome_sync_with(&gnome_orig_file(), ms, &gnome_get_idle, &gsettings_set_idle_delay)
 }
 
 /// True when GNOME's idle-delay is ours to keep in step (taken over, not yet restored).
@@ -424,6 +440,15 @@ mod tests {
     }
 
     #[test]
+    fn sync_leaves_never_alone() {
+        let (_d, f, o) = setup("Some(300000)");
+        take_over(&f, &o, 2_100_000).unwrap();
+        fs::write(&f, "None").unwrap();
+        assert!(!sync(&f, &o, 2_400_000).unwrap());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "None");
+    }
+
+    #[test]
     fn same_value_is_unchanged() {
         let (_d, f, o) = setup("Some(2100000)");
         let out = take_over(&f, &o, 2_100_000).unwrap();
@@ -539,11 +564,21 @@ mod tests {
             *set_to.borrow_mut() = Some(s);
             Ok(())
         };
-        assert!(!gnome_sync_with(&o, 2_400_000, &set).unwrap());
+        let get = || Ok("uint32 2100".to_string());
+        assert!(!gnome_sync_with(&o, 2_400_000, &get, &set).unwrap());
         assert_eq!(*set_to.borrow(), None);
         gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Ok(())).unwrap();
-        assert!(gnome_sync_with(&o, 2_400_000, &set).unwrap());
+        assert!(gnome_sync_with(&o, 2_400_000, &get, &set).unwrap());
         assert_eq!(*set_to.borrow(), Some(2400));
+    }
+
+    #[test]
+    fn gnome_sync_leaves_never_and_unreadable_alone() {
+        let (_d, o) = gsetup();
+        gnome_take_over_with(&o, 2_100_000, &|| Ok("uint32 300".into()), &|_| Ok(())).unwrap();
+        let set = |_| -> Result<(), String> { panic!("must not write") };
+        assert!(!gnome_sync_with(&o, 2_400_000, &|| Ok("uint32 0".into()), &set).unwrap());
+        assert!(!gnome_sync_with(&o, 2_400_000, &|| Err("no gsettings".into()), &set).unwrap());
     }
 
     #[test]

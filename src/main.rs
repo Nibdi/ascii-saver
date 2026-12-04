@@ -86,10 +86,18 @@ fn linux_flags() -> bool {
     if std::env::args().any(|a| a == "--install-screen-off") {
         let cfg = config::load_or_create(&config::default_config_path());
         match screen_off::install(cfg.screen_off_ms()) {
-            Ok((b, o @ screen_off::Outcome::Changed { .. })) => println!(
-                "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",
-                screen_off::describe_for(b, &o)
-            ),
+            Ok((b, o @ screen_off::Outcome::Changed { .. })) => {
+                println!(
+                    "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",
+                    screen_off::describe_for(b, &o)
+                );
+                if b == screen_off::Backend::Gnome {
+                    println!(
+                        "GNOME locks the screen when it blanks, so its automatic lock now also waits until then. \
+                         Keep \"Lock when the screensaver closes\" on in the settings."
+                    );
+                }
+            }
             Ok((b, o)) => println!("{}", screen_off::describe_for(b, &o)),
             Err(e) => {
                 eprintln!("could not change screen-off: {e}");
