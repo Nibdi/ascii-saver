@@ -78,7 +78,9 @@ log (`%LOCALAPPDATA%\asciiglow`) are kept.
 
 Needs a Wayland desktop whose compositor has layer shell
 (`zwlr_layer_shell_v1`) and idle notify (`ext_idle_notifier_v1`), plus the
-Rust toolchain ([rustup](https://rustup.rs)), ffmpeg and systemd's `busctl`.
+Rust toolchain ([rustup](https://rustup.rs)) and ffmpeg. systemd's `busctl`
+(installed on most systemd distributions) lets games and some video players hold
+the screensaver off; without it only Wayland idle inhibitors do.
 
 ```sh
 git clone https://github.com/Nibdi/asciiglow.git
@@ -95,8 +97,8 @@ screen-off does not cut the screensaver short, and says so while installing.
 
 Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 
-**Uninstall:** `./uninstall.sh` stops it, removes the program, icon and both
-menu entries, and on COSMIC puts the screen-off time back to what it was
+**Uninstall:** `./uninstall.sh` stops it, removes the program, icon, menu
+entry and autostart entry, and on COSMIC puts the screen-off time back to what it was
 before install. Settings (`~/.config/asciiglow`) and the video cache
 (`~/.cache/asciiglow`) are kept.
 
