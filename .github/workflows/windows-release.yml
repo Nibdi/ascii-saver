@@ -7,10 +7,15 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # Signing runs only once the SignPath secret exists; until then the
+      # release is built unsigned, as before.
+      SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -25,9 +30,41 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/asciiglow.exe dist/asciiglow.scr
           Copy-Item windows/* dist/
-          Copy-Item README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath asciiglow-windows.zip
+          Copy-Item README.md, LICENSE, CODE_SIGNING_POLICY.md dist/
           Get-ChildItem dist
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "VERSION=$v" >> $env:GITHUB_ENV
+      - name: Upload unsigned files
+        if: env.SIGN == 'true'
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: asciiglow-windows-unsigned
+          path: dist/*
+      - name: Sign (SignPath)
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.VERSION }}"
+          wait-for-completion: true
+          # Release signing waits for a manual approval on signpath.io
+          # (just under GitHub's 6 hour job limit).
+          wait-for-completion-timeout-in-seconds: 21000
+          output-artifact-directory: signed
+      - name: Zip
+        shell: pwsh
+        run: |
+          if (Test-Path signed) { Copy-Item -Force -Recurse signed/* dist/ }
+          $sig = (Get-AuthenticodeSignature dist/asciiglow.scr).Status
+          "asciiglow.scr signature: $sig"
+          if ($env:SIGN -eq 'true' -and $sig -ne 'Valid') { throw "signing did not produce a valid signature" }
+          Compress-Archive -Path dist/* -DestinationPath asciiglow-windows.zip
       - uses: actions/upload-artifact@v7
         with:
           name: asciiglow-windows
