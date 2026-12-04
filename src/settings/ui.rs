@@ -164,11 +164,11 @@ fn look(ui: &mut Ui, c: &mut Config) {
             c.ramp = RAMP_LONG.to_string();
         }
     });
-    help(ui, "Dark spots use the first characters, bright spots the last. More characters give finer shading but busier letters.");
-    slider(ui, "Brightness threshold", "Anything darker than this stays empty. Raise it to hide dim background and leaves.", &mut c.threshold, 0.0..=0.5, "");
-    slider(ui, "Glow", "How much light bleeds around bright letters. 0 is crisp text.", &mut c.bloom_strength, 0.0..=2.0, "");
-    whole(ui, "Cell width", "Width of one letter cell in pixels. Smaller cells mean more, smaller letters.", &mut c.cell_width, 6..=32, " px");
-    whole(ui, "Cell height", "Height of one letter cell in pixels.", &mut c.cell_height, 8..=48, " px");
+    help(ui, "The letters used, from darkest to brightest. Dark spots get the first ones, bright spots the last. A longer list gives smoother shading but busier-looking letters.");
+    slider(ui, "Brightness threshold", "Parts darker than this stay empty. Raise it to hide a dim background.", &mut c.threshold, 0.0..=0.5, "");
+    slider(ui, "Glow", "How much light spreads around bright letters. 0 gives crisp letters with no glow.", &mut c.bloom_strength, 0.0..=2.0, "");
+    whole(ui, "Cell width", "Width of each letter's box in pixels. Smaller boxes fit more, smaller letters on the screen.", &mut c.cell_width, 6..=32, " px");
+    whole(ui, "Cell height", "Height of each letter's box in pixels.", &mut c.cell_height, 8..=48, " px");
 }
 
 fn motion(ui: &mut Ui, c: &mut Config) {
@@ -177,18 +177,18 @@ fn motion(ui: &mut Ui, c: &mut Config) {
         ui.radio_value(&mut c.transition, "fade".to_string(), "Fade");
         ui.radio_value(&mut c.transition, "swarm".to_string(), "Swarm");
     });
-    help(ui, "Fade: each item fades in and out in place. Swarm: letters fly in to build it and scatter away after.");
+    help(ui, "How one item changes to the next. Fade: it fades out and the next fades in. Swarm: letters fly in to build it, then scatter away.");
     let swarm = c.transition.eq_ignore_ascii_case("swarm");
     ui.add_enabled_ui(!swarm, |ui| {
-        slider(ui, "Fade length", "Seconds for each fade in and fade out.", &mut c.fade_secs, 0.05..=3.0, " s");
+        slider(ui, "Fade length", "Seconds each fade in and fade out takes.", &mut c.fade_secs, 0.05..=3.0, " s");
     });
     ui.add_enabled_ui(swarm, |ui| {
-        slider(ui, "Assemble time", "Swarm only: seconds for the letters to fly in.", &mut c.assemble_secs, 0.5..=10.0, " s");
-        slider(ui, "Scatter time", "Swarm only: seconds for the letters to drift away.", &mut c.scatter_secs, 0.5..=10.0, " s");
+        slider(ui, "Assemble time", "Swarm only: seconds the letters take to fly in and build the picture.", &mut c.assemble_secs, 0.5..=10.0, " s");
+        slider(ui, "Scatter time", "Swarm only: seconds the letters take to drift away.", &mut c.scatter_secs, 0.5..=10.0, " s");
     });
-    slider(ui, "Letter hold", "Videos: the least time a letter stays at its spot before it may change. 0 changes every frame.", &mut c.glyph_hold_secs, 0.0..=3.0, " s");
-    percent(ui, "Letter hold variation", "Each spot's hold is randomly this much shorter or longer, so changes don't line up.", &mut c.glyph_hold_jitter, 1.0);
-    slider(ui, "Drift", "The whole picture wanders this far over minutes, so nothing sits still on the OLED.", &mut c.drift_px, 0.0..=30.0, " px");
+    slider(ui, "Letter hold", "Videos only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.", &mut c.glyph_hold_secs, 0.0..=3.0, " s");
+    percent(ui, "Letter hold variation", "Makes each letter's hold randomly up to this much shorter or longer, so letters don't all change at once.", &mut c.glyph_hold_jitter, 1.0);
+    slider(ui, "Drift", "The picture slowly wanders up to this far, so the same pixels aren't lit for hours. Helps against burn-in on OLED screens.", &mut c.drift_px, 0.0..=30.0, " px");
 }
 
 fn framing(ui: &mut Ui, c: &mut Config) {
@@ -198,12 +198,12 @@ fn framing(ui: &mut Ui, c: &mut Config) {
         ui.radio_value(&mut c.zoom_fill, "always".to_string(), "Always");
         ui.radio_value(&mut c.zoom_fill, "off".to_string(), "Off");
     });
-    help(ui, "Videos narrower than the screen. Auto zooms only those whose content touches a side edge; zooming trims top and bottom.");
-    percent(ui, "Zoom edge share", "Auto zoom kicks in when this much of a side edge is covered. Lower zooms more clips.", &mut c.zoom_edge, 1.0);
-    percent(ui, "Too-big limit", "Items covering more of the screen than this get the too-big treatment below.", &mut c.coverage_limit, 1.0);
-    percent(ui, "Too-big scale", "Too-big items are shrunk to this size. 100% leaves them as they are.", &mut c.too_big_scale, 1.0);
-    percent(ui, "Edge margin", "Too-big items: blank border at the screen edge. 0 for none.", &mut c.edge_margin, 0.4);
-    percent(ui, "Edge fade", "Too-big items: how far in from the margin the fade reaches. 0 for a hard edge.", &mut c.fade_width, 0.5);
+    help(ui, "For videos narrower than the screen. Auto zooms in only when the video's content reaches its left or right edge. Zooming in cuts off some of the top and bottom.");
+    percent(ui, "Zoom edge share", "Auto only: how much of a side edge the content must cover before it zooms in. Lower zooms more videos.", &mut c.zoom_edge, 1.0);
+    percent(ui, "Too-big limit", "Items covering more of the screen than this get shrunk and edge-faded by the settings below.", &mut c.coverage_limit, 1.0);
+    percent(ui, "Too-big scale", "The size too-big items are shrunk to. 100% keeps them full size.", &mut c.too_big_scale, 1.0);
+    percent(ui, "Edge margin", "Too-big items: empty border kept between the item and the screen edge. 0 for none.", &mut c.edge_margin, 0.4);
+    percent(ui, "Edge fade", "Too-big items: how far the fade at their edges reaches inward. 0 for a hard edge.", &mut c.fade_width, 0.5);
 }
 
 fn advanced(ui: &mut Ui, c: &mut Config) -> UiActions {
@@ -216,13 +216,13 @@ fn advanced(ui: &mut Ui, c: &mut Config) -> UiActions {
         }
         actions.browse_folder = ui.button("Browse...").clicked();
     });
-    help(ui, "Pictures and videos the screensaver plays.");
-    slider(ui, "Picture hold", "Pictures only: seconds each picture stays up.", &mut c.hold_secs, 1.0..=60.0, " s");
-    slider(ui, "Max video length", "Longer videos are cut to this many seconds.", &mut c.max_video_secs, 5.0..=300.0, " s");
-    whole(ui, "Video frame rate", "Frames per second taken from videos. Lower uses less memory.", &mut c.video_fps, 5..=60, " fps");
-    whole(ui, "Frame rate cap", "How often the screen is redrawn.", &mut c.fps_cap, 15..=175, " fps");
+    help(ui, "The folder of pictures and videos the screensaver plays.");
+    slider(ui, "Picture hold", "Pictures only: seconds each picture stays on the screen.", &mut c.hold_secs, 1.0..=60.0, " s");
+    slider(ui, "Max video length", "Only the first this-many seconds of a longer video are used.", &mut c.max_video_secs, 5.0..=300.0, " s");
+    whole(ui, "Video frame rate", "Frames per second taken from each video. Lower uses less memory.", &mut c.video_fps, 5..=60, " fps");
+    whole(ui, "Frame rate cap", "The most times per second the screen is redrawn.", &mut c.fps_cap, 15..=175, " fps");
     let mut mb = c.cache_max_mb as u32;
-    whole(ui, "Cache size", "Disk space for prepared videos before the oldest are removed.", &mut mb, 100..=20000, " MB");
+    whole(ui, "Cache size", "Disk space for prepared videos. The oldest are removed when it's full.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
     actions
 }
@@ -230,21 +230,21 @@ fn advanced(ui: &mut Ui, c: &mut Config) -> UiActions {
 fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
     let mut actions = UiActions::default();
     if platform == Platform::Linux {
-        slider(ui, "Start after", "Minutes without input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
+        slider(ui, "Start after", "Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
     }
-    slider(ui, "Blank after", "Minutes the screensaver draws before it goes black and the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
+    slider(ui, "Blank after", "After this many minutes the screensaver goes black, so the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
     match platform {
         Platform::Linux => {
             ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
-            help(ui, "Closing it then shows the lock screen and needs your password.");
+            help(ui, "Closing the screensaver then shows the lock screen and asks for your password.");
         }
         Platform::Windows => {
             actions.open_windows_settings = ui.button("Open Windows screensaver settings").clicked();
-            help(ui, "Wait time and lock are set there.");
+            help(ui, "The wait time and lock are set in Windows' own screensaver settings.");
         }
     }
     ui.checkbox(&mut c.blank_other_outputs, "Black out monitors without the screensaver");
-    help(ui, "Off leaves those monitors showing the desktop.");
+    help(ui, "Monitors not showing the screensaver turn black while it runs. Off leaves them showing the desktop.");
 
     ui.label("Monitors");
     match monitors {
@@ -280,9 +280,9 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
             }
         }
     }
-    help(ui, "Ticked monitors show the screensaver. With every monitor ticked, monitors added later show it too.");
+    help(ui, "Ticked monitors show the screensaver. With all of them ticked, monitors you connect later show it too.");
     actions.test = ui.button("Test screensaver").clicked();
-    help(ui, "Starts it now. Move the mouse or press a key to close it. Never locks.");
+    help(ui, "Starts the screensaver now, without locking. Move the mouse or press a key to close it.");
     actions
 }
 
@@ -404,7 +404,7 @@ mod tests {
         let mut c = Config::default();
         let (texts, _) = draw_on(&mut c, &Ok(vec![]), Tab::Screensaver, Platform::Windows);
         assert!(texts.iter().any(|t| t == "Open Windows screensaver settings"), "{texts:?}");
-        assert!(texts.iter().any(|t| t.contains("Wait time and lock are set there.")));
+        assert!(texts.iter().any(|t| t == "The wait time and lock are set in Windows' own screensaver settings."));
     }
 
     #[test]
@@ -444,6 +444,16 @@ mod tests {
         assert!(has(Tab::Framing, "Edge fade") && !has(Tab::Framing, "Blank after"));
         assert!(has(Tab::Screensaver, "Blank after") && !has(Tab::Screensaver, "Browse..."));
         assert!(has(Tab::Advanced, "Cache size") && !has(Tab::Advanced, "Glow"));
+    }
+
+    #[test]
+    fn explanations_mention_no_personal_setup() {
+        for tab in Tab::ALL {
+            let mut c = Config::default();
+            for t in draw(&mut c, &Ok(vec![]), tab).0 {
+                assert!(!t.contains("the OLED") && !t.contains("Off leaves those") && !t.contains("treatment"), "{t}");
+            }
+        }
     }
 
     #[test]
