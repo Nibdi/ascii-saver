@@ -26,6 +26,7 @@ background (flowers, jellyfish, fire, fireworks, ink in water) look best.
   playing videos and games, closes on any key, click or real mouse movement,
   can lock the screen when it closes.
 - **Settings window** with a live preview and a one-line explanation per setting.
+- **Update check:** a button in the settings tells you when a new version is out.
 - **Light:** on Windows it used about 0.25% CPU while running (details in the
   [FAQ](#faq)).
 - **Free and open source:** MIT licence, written in Rust.
@@ -165,7 +166,7 @@ it plays, and is cached, which keeps the screensaver light.
 
 **How heavy is it?**
 Measured on Windows 11 (Ryzen 7 9800X3D, RTX 5070 Ti, three monitors with one
-animated): about 0.25% CPU, 7 to 9% GPU and no network use. Memory: 237 MB
+animated): about 0.25% CPU, 7 to 9% GPU and no network use (the only time it goes online is when you press Check for updates in the settings). Memory: 237 MB
 working set (726 MB committed) and 842 MB of video memory, with full-screen
 surfaces on all three monitors (one of them 4K). All of it stayed flat over the
 whole run.
