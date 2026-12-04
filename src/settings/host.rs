@@ -25,7 +25,6 @@ const PREVIEW_H: u32 = 1440;
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Wait this long after the last edit before restarting or re-preparing.
 const SETTLE: Duration = Duration::from_millis(150);
-const CREDIT: &str = "Example clip: Ross Harrison, Pexels";
 
 struct Gfx {
     window: Arc<Window>,
@@ -64,7 +63,13 @@ struct Host {
     gfx: Option<Gfx>,
     preview: Option<Preview>,
     preparer: Option<Preparer>,
+    /// The built-in clips, by EXAMPLES index (None: could not be written).
+    examples: Vec<Option<PathBuf>>,
+    /// Which built-in clip the preview plays (EXAMPLES index).
+    clip: usize,
     latest_gen: u64,
+    /// Generation of the conversion the preview shows now.
+    shown_gen: u64,
     /// Config snapshot per requested generation, oldest first.
     requested: Vec<(u64, Config)>,
     prep_error: Option<String>,
@@ -81,13 +86,18 @@ pub fn run(path: PathBuf) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
-    let preparer = match crate::example::ensure_example(&config::cache_dir(), &crate::example::EXAMPLES[0]) {
-        Ok(clip) => Some(Preparer::spawn(clip)),
-        Err(e) => {
-            eprintln!("could not write the example clip: {e}");
-            None
-        }
-    };
+    let examples: Vec<Option<PathBuf>> = crate::example::EXAMPLES
+        .iter()
+        .map(|ex| match crate::example::ensure_example(&config::cache_dir(), ex) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("could not write the example clip {}: {e}", ex.file);
+                None
+            }
+        })
+        .collect();
+    let clip = examples.iter().position(Option::is_some).unwrap_or(0);
+    let preparer = examples.iter().any(Option::is_some).then(Preparer::spawn);
     let now = Instant::now();
     let monitors = crate::platform::list_monitors();
     match &monitors {
@@ -112,7 +122,10 @@ pub fn run(path: PathBuf) {
         preview: None,
         prep_error: if preparer.is_none() { Some("example clip unavailable".into()) } else { None },
         preparer,
+        examples,
+        clip,
         latest_gen: 0,
+        shown_gen: 0,
         requested: Vec::new(),
         pending: None,
         fullscreen: false,
@@ -139,8 +152,9 @@ impl Host {
 
     fn request_prepare(&mut self) {
         let cfg = self.effective();
-        if let Some(p) = &self.preparer {
-            self.latest_gen = p.request(GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H), cfg.video_fps);
+        let clip = self.examples.get(self.clip).cloned().flatten();
+        if let (Some(p), Some(clip)) = (&self.preparer, clip) {
+            self.latest_gen = p.request(clip, GridParams::from_config(&cfg, PREVIEW_W, PREVIEW_H), cfg.video_fps);
             self.requested.push((self.latest_gen, cfg));
         }
     }
@@ -188,6 +202,7 @@ impl Host {
                 );
                 let director = Self::new_director(&cfg, &params, &clip);
                 self.preview = Some(Preview { renderer, director, params, clip, cell });
+                self.shown_gen = generation;
             }
         }
     }
@@ -287,16 +302,26 @@ impl Host {
                     ui.label(n);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(CREDIT).small().weak());
+                    ui.label(egui::RichText::new(format!("Example clip: {}", crate::example::EXAMPLES[self.clip].credit)).small().weak());
                 });
             });
             ui.add_space(4.0);
         });
-        let preparing = self.preparer.is_some() && (self.pending.is_some() || self.preview.is_none() && self.prep_error.is_none());
+        let preparing = self.preparer.is_some()
+            && (self.pending.is_some() || self.preview.is_none() && self.prep_error.is_none() || self.prep_error.is_none() && self.shown_gen != self.latest_gen);
         let mut go_full = false;
+        let mut pick = None;
         egui::Panel::right("preview").exact_size(640.0).resizable(false).show(root, |ui| {
             ui.add_space(8.0);
             ui.heading("Preview");
+            ui.horizontal(|ui| {
+                for (i, ex) in crate::example::EXAMPLES.iter().enumerate() {
+                    let ok = self.examples.get(i).is_some_and(Option::is_some);
+                    if ui.add_enabled(ok, egui::Button::selectable(self.clip == i, ex.name)).clicked() && self.clip != i {
+                        pick = Some(i);
+                    }
+                }
+            });
             let w = ui.available_width();
             ui.add(egui::Image::from_texture(image).fit_to_exact_size([w, w * aspect].into()));
             ui.horizontal(|ui| {
@@ -378,6 +403,10 @@ impl Host {
         }
         if go_full {
             self.set_fullscreen(true);
+        }
+        if let Some(i) = pick {
+            self.clip = i;
+            self.request_prepare();
         }
     }
 

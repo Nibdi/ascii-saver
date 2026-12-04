@@ -1,4 +1,4 @@
-//! Converts the example clip in the background for the preview. Only the
+//! Converts the chosen example clip in the background for the preview. Only the
 //! newest request is worked on; older queued requests are replaced.
 
 use crate::cache::VideoGrids;
@@ -13,7 +13,7 @@ pub type Prepared = (u64, Result<VideoGrids, String>);
 #[derive(Default)]
 struct State {
     next_gen: u64,
-    queued: Option<(u64, GridParams, u32)>,
+    queued: Option<(u64, PathBuf, GridParams, u32)>,
     done: Option<Prepared>,
 }
 
@@ -22,11 +22,11 @@ pub struct Preparer {
 }
 
 impl Preparer {
-    pub fn spawn(clip: PathBuf) -> Preparer {
+    pub fn spawn() -> Preparer {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = Arc::clone(&shared);
         std::thread::spawn(move || loop {
-            let (generation, p, fps) = {
+            let (generation, clip, p, fps) = {
                 let (lock, cv) = &*worker;
                 let mut st = lock.lock().unwrap();
                 loop {
@@ -49,13 +49,13 @@ impl Preparer {
         Preparer { shared }
     }
 
-    /// Queue a conversion with these params; returns its generation number.
-    pub fn request(&self, p: GridParams, fps: u32) -> u64 {
+    /// Queue a conversion of `clip` with these params; returns its generation number.
+    pub fn request(&self, clip: PathBuf, p: GridParams, fps: u32) -> u64 {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().unwrap();
         st.next_gen += 1;
         let generation = st.next_gen;
-        st.queued = Some((generation, p, fps));
+        st.queued = Some((generation, clip, p, fps));
         cv.notify_one();
         generation
     }
@@ -90,8 +90,8 @@ mod tests {
 
     #[test]
     fn delivers_result() {
-        let p = Preparer::spawn(fixtures().join("small.mp4"));
-        let g = p.request(params(), 30);
+        let p = Preparer::spawn();
+        let g = p.request(fixtures().join("small.mp4"), params(), 30);
         let got = wait(&p, g);
         let last = got.last().expect("a result");
         assert_eq!(last.0, g);
@@ -100,12 +100,12 @@ mod tests {
 
     #[test]
     fn coalesces_rapid_requests() {
-        let p = Preparer::spawn(fixtures().join("small.mp4"));
+        let p = Preparer::spawn();
         let mut g = 0;
         for i in 0..10 {
             let mut q = params();
             q.threshold = 0.05 + i as f32 * 0.01;
-            g = p.request(q, 30);
+            g = p.request(fixtures().join("small.mp4"), q, 30);
         }
         let got = wait(&p, g);
         assert_eq!(got.last().unwrap().0, g);
@@ -114,15 +114,24 @@ mod tests {
 
     #[test]
     fn reports_error() {
-        let p = Preparer::spawn(fixtures().join("fake.mp4"));
-        let g = p.request(params(), 30);
+        let p = Preparer::spawn();
+        let g = p.request(fixtures().join("fake.mp4"), params(), 30);
         assert!(wait(&p, g).last().unwrap().1.is_err());
     }
 
     #[test]
     fn empty_example_reports_error() {
-        let p = Preparer::spawn(fixtures().join("black.mp4"));
-        let g = p.request(params(), 30);
+        let p = Preparer::spawn();
+        let g = p.request(fixtures().join("black.mp4"), params(), 30);
+        assert!(wait(&p, g).last().unwrap().1.is_err());
+    }
+
+    #[test]
+    fn switches_clip() {
+        let p = Preparer::spawn();
+        let g = p.request(fixtures().join("small.mp4"), params(), 30);
+        assert!(wait(&p, g).last().unwrap().1.is_ok());
+        let g = p.request(fixtures().join("fake.mp4"), params(), 30);
         assert!(wait(&p, g).last().unwrap().1.is_err());
     }
 }
