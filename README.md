@@ -1,85 +1,46 @@
-# ASCII Saver
+<p align="center">
+  <img src="assets/icon/asciiglow-256.png" width="128" alt="ASCII Glow icon: the letter A drawn with ASCII characters">
+</p>
 
-A glowing ASCII-art screensaver for Linux Wayland desktops (COSMIC, KDE Plasma,
-Sway, Hyprland, niri and others; not GNOME or X11) and Windows 10/11.
-It turns pictures and short videos, ideally a subject on a black background,
-into coloured letters with a soft glow, and plays them as a screensaver.
+<h1 align="center">ASCII Glow</h1>
 
-- Starts after a set time without input; playing videos and games hold it off.
-- Animates the monitors you tick, blacks out the rest, hides the mouse pointer.
-- Closes on any key, click, scroll or real mouse movement.
-- Optional lock when it closes (uses the desktop's own lock screen).
-- Settings window with a live preview and a one-line explanation per setting.
+<p align="center">
+  <b>A GPU-rendered ASCII art screensaver for Linux (Wayland) and Windows.</b><br>
+  It turns your own videos and pictures into glowing ASCII art.
+</p>
 
-Written in Rust with wgpu (GPU rendering, glow), smithay-client-toolkit (layer
-shell surfaces) and egui (settings). Videos are converted once with ffmpeg and
-cached.
+<p align="center">
+  <img src="assets/readme/demo.gif" alt="ASCII Glow playing a flower, a jellyfish, ink in water and fireworks as glowing ASCII characters">
+</p>
 
-## Requirements
+Drop videos and pictures in a folder and ASCII Glow plays them as your
+screensaver: every frame becomes coloured letters, digits and symbols, with a
+soft bloom glow, drawn on the GPU. Clips of a bright subject on a dark
+background (flowers, jellyfish, fire, fireworks, ink in water) look best.
 
-- A Wayland desktop whose compositor has layer shell (`zwlr_layer_shell_v1`)
-  and idle notify (`ext_idle_notifier_v1`). `install.sh` checks this first and
-  stops on desktops without them; `ascii-saver --check` does the same check.
-- Rust toolchain (rustup), ffmpeg, systemd's `busctl`
+- **Video to ASCII:** videos (MP4, WebM, MKV, MOV) and pictures (PNG, JPG,
+  WebP, GIF).
+- **Glow and motion:** bloom glow, fades between clips, a slow drift.
+- **Multi monitor:** animates the monitors you pick and blacks out the rest.
+- **Behaves like a screensaver:** starts after a set idle time, held off by
+  playing videos and games, closes on any key, click or real mouse movement,
+  can lock the screen when it closes.
+- **Settings window** with a live preview and a one-line explanation per setting.
+- **Light:** on Windows it used about 0.25% CPU while running (details in the
+  [FAQ](#faq)).
+- **Free:** public domain (Unlicense), written in Rust.
 
-## Supported desktops
+Runs on Windows 10/11 and on Wayland desktops with layer shell: COSMIC, KDE
+Plasma, Sway, Hyprland, niri and other wlroots desktops (not GNOME or X11).
 
-| desktop | status |
-|---|---|
-| COSMIC | tested, daily use |
-| Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
-| KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
-| GNOME | not supported (no layer shell or idle notify) |
-| X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
-| Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock (see [Windows](#windows)); Windows 10 untested |
+## Install on Windows
 
-Notes for desktops other than COSMIC:
+On Windows, ASCII Glow is a normal Windows screensaver (`.scr`): Windows
+decides when it starts, holds it off for videos and games, and handles the
+lock screen.
 
-- **Screen-off and auto-lock:** only COSMIC's screen-off time is changed
-  automatically. Elsewhere, set your desktop's screen-off (and auto-lock, if
-  any) to at least start delay plus run time (35 min with the defaults), or it
-  cuts the screensaver short.
-- **Start at login:** Sway, Hyprland and niri do not run autostart entries.
-  Add the watcher to your config instead:
-  - Sway: `exec ~/.local/bin/ascii-saver --daemon`
-  - Hyprland: `exec-once = ~/.local/bin/ascii-saver --daemon`
-  - niri: `spawn-at-startup "sh" "-c" "~/.local/bin/ascii-saver --daemon"`
-- **Lock on close** runs `loginctl lock-session`. On Sway, Hyprland and niri
-  this only locks if your idle tool (swayidle, hypridle) has a lock command for
-  that event, e.g. `swayidle lock 'swaylock -f'`.
-
-## Install
-
-```sh
-./install.sh
-```
-
-Builds the program, copies it to `~/.local/bin/ascii-saver`, adds
-"ASCII Saver Settings" to the app menu, starts the idle watcher and adds it to
-autostart. On COSMIC it also moves the screen-off time to start delay plus run
-time (for example 5 + 30 = 35 min) so screen-off does not cut the screensaver
-short, and says so while installing.
-
-Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
-
-## Uninstall
-
-```sh
-./uninstall.sh
-```
-
-Stops it, removes the program and both menu entries, and on COSMIC puts the
-screen-off time back to what it was before install. Settings
-(`~/.config/ascii-saver`) and the video cache (`~/.cache/ascii-saver`) are kept.
-
-## Windows
-
-On Windows it is a normal Windows screensaver (`.scr`): Windows decides when
-it starts, holds it off for videos and games, and handles the lock.
-
-**Install**
-
-1. Download `ascii-saver-windows.zip` from Releases and unzip it.
+1. Download `asciiglow-windows.zip` from
+   [Releases](https://github.com/Nibdi/asciiglow/releases) and unzip it.
 2. Run `install.cmd`. If SmartScreen warns about an unknown app, click
    "More info", then "Run anyway" (the program is not code-signed).
 3. Answer the prompts:
@@ -89,50 +50,139 @@ it starts, holds it off for videos and games, and handles the lock.
    - **Screensaver wait time:** minutes without input before it starts
      (suggested 5).
    - **Display off:** minutes before the display turns off (suggested wait
-     time + 30 min of screensaver). Saving in ASCII Saver Settings later keeps
+     time + 30 min of screensaver). Saving in ASCII Glow Settings later keeps
      this in step with "Blank after", unless you change it yourself in Windows.
    - **Lock screen:** whether closing the screensaver shows the lock screen
      (Enter keeps what you have now).
 
-   For the times: Enter keeps the suggestion, a number sets it, 0 leaves it as is.
-   The installer shows the current values first and lists every change at the
-   end.
+   For the times: Enter keeps the suggestion, a number sets it, 0 leaves it as
+   is. The installer shows the current values first and lists every change at
+   the end.
+4. Put pictures and videos in `%USERPROFILE%\Pictures\Screensaver` (created by
+   the installer; until it has files, the built-in example plays).
 
-It installs to `%LOCALAPPDATA%\Programs\ascii-saver`, sets ASCII Saver as
-your screensaver and adds "ASCII Saver Settings" to the Start menu. Put
-pictures and videos in `%USERPROFILE%\Pictures\Screensaver` (created by the
-installer; until it has files, the built-in example plays). Wait time and lock
-can be changed later in Windows' own screensaver settings; the settings window
-has a button that opens that page.
+It installs to `%LOCALAPPDATA%\Programs\asciiglow`, sets ASCII Glow as your
+screensaver and adds "ASCII Glow Settings" to the Start menu. Wait time and
+lock can be changed later in Windows' own screensaver settings; the settings
+window has a button that opens that page.
 
 **Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time,
-display-off time and lock setting from before install, but leaves any of them you changed
-yourself since. Settings (`%APPDATA%\ascii-saver`) and the cache and log
-(`%LOCALAPPDATA%\ascii-saver`) are kept.
+display-off time and lock setting from before install, but leaves any of them
+you changed yourself since. Settings (`%APPDATA%\asciiglow`) and the cache and
+log (`%LOCALAPPDATA%\asciiglow`) are kept.
 
 **Build from source:** with Rust installed, `cargo build --release`, then run
-`windows\install.cmd` (it picks up `target\release\ascii-saver.exe`).
+`windows\install.cmd` (it picks up `target\release\asciiglow.exe`).
 
-## Commands
+## Install on Linux
+
+Needs a Wayland desktop whose compositor has layer shell
+(`zwlr_layer_shell_v1`) and idle notify (`ext_idle_notifier_v1`), plus the
+Rust toolchain ([rustup](https://rustup.rs)), ffmpeg and systemd's `busctl`.
+
+```sh
+git clone https://github.com/Nibdi/asciiglow.git
+cd asciiglow
+./install.sh
+```
+
+`install.sh` first checks that your desktop is supported and stops if not
+(`asciiglow --check` does the same check). Then it builds the program, copies
+it to `~/.local/bin/asciiglow`, adds "ASCII Glow Settings" to the app menu,
+starts the idle watcher and adds it to autostart. On COSMIC it also moves the
+screen-off time to start delay plus run time (for example 5 + 30 = 35 min) so
+screen-off does not cut the screensaver short, and says so while installing.
+
+Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
+
+**Uninstall:** `./uninstall.sh` stops it, removes the program, icon and both
+menu entries, and on COSMIC puts the screen-off time back to what it was
+before install. Settings (`~/.config/asciiglow`) and the video cache
+(`~/.cache/asciiglow`) are kept.
+
+### Supported desktops
+
+| desktop | status |
+|---|---|
+| COSMIC | tested, daily use |
+| Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
+| KDE Plasma 6, Hyprland, niri, other wlroots desktops | should work, untested |
+| GNOME | not supported (no layer shell or idle notify) |
+| X11 sessions (Xfce, Cinnamon, MATE, i3) | not supported |
+| Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock; Windows 10 untested |
+
+Notes for desktops other than COSMIC:
+
+- **Screen-off and auto-lock:** only COSMIC's screen-off time is changed
+  automatically. Elsewhere, set your desktop's screen-off (and auto-lock, if
+  any) to at least start delay plus run time (35 min with the defaults), or it
+  cuts the screensaver short.
+- **Start at login:** Sway, Hyprland and niri do not run autostart entries.
+  Add the watcher to your config instead:
+  - Sway: `exec ~/.local/bin/asciiglow --daemon`
+  - Hyprland: `exec-once = ~/.local/bin/asciiglow --daemon`
+  - niri: `spawn-at-startup "sh" "-c" "~/.local/bin/asciiglow --daemon"`
+- **Lock on close** runs `loginctl lock-session`. On Sway, Hyprland and niri
+  this only locks if your idle tool (swayidle, hypridle) has a lock command
+  for that event, e.g. `swayidle lock 'swaylock -f'`.
+
+### Commands
 
 | command | what it does |
 |---|---|
-| `ascii-saver` | plays the folder in a normal window (F fullscreen, Space skip, Esc quit) |
-| `ascii-saver --settings` | settings window with live preview |
-| `ascii-saver --saver` | starts the screensaver now |
-| `ascii-saver --daemon` | the idle watcher (started at login) |
-| `ascii-saver --check` | says whether this desktop can run the screensaver |
+| `asciiglow` | plays the folder in a normal window (F fullscreen, Space skip, Esc quit) |
+| `asciiglow --settings` | settings window with live preview |
+| `asciiglow --saver` | starts the screensaver now |
+| `asciiglow --daemon` | the idle watcher (started at login) |
+| `asciiglow --check` | says whether this desktop can run the screensaver |
 
-Logs from the watcher: `~/.cache/ascii-saver/daemon.log`.
+Logs from the watcher: `~/.cache/asciiglow/daemon.log`.
+
+## How it works
+
+1. **Convert once:** each video is decoded with ffmpeg and turned into a grid
+   of characters and colours: brighter cells get denser characters
+   (` .:-=+*#%@`). The result is cached, so a clip is only converted the first
+   time it plays. Pictures are converted directly.
+2. **Draw live on the GPU:** every frame, the characters are drawn as textured
+   quads with wgpu, then a bloom pass adds the glow. Fades, the slow drift and
+   the transitions between clips are drawn live.
+3. **Act like a screensaver:** on Linux it covers the screens with layer shell
+   surfaces and starts on the compositor's idle notify; on Windows it is a
+   `.scr` that Windows starts itself.
+
+Built with Rust, [wgpu](https://wgpu.rs), smithay-client-toolkit (Wayland) and
+[egui](https://www.egui.rs) (settings window).
+
+## FAQ
+
+**Is the ASCII conversion real-time?**
+The drawing is: glow, motion and transitions are rendered live on the GPU. The
+video to ASCII conversion runs once per clip, in the background the first time
+it plays, and is cached, which keeps the screensaver light.
+
+**How heavy is it?**
+Measured on Windows 11 (Ryzen 7 9800X3D, RTX 5070 Ti, three monitors with one
+animated): about 0.25% CPU, 7 to 9% GPU, 237 MB RAM and no network use. Memory
+stayed flat over the whole run.
+
+**What clips look good?**
+A bright subject on a dark background. Busy, bright scenes fill the screen with
+characters and lose their shape. The demo above uses free clips from Pexels.
+
+**Why does Windows SmartScreen warn about it?**
+The program is not code-signed (that costs money every year). The source is
+all here, and the release zip is built by GitHub Actions from this repository.
 
 ## Credits
 
-- Example clip in the settings preview: video by Ross Harrison, Pexels
-  (see `assets/CREDITS.md`).
-- Font: DejaVu Sans Mono (`assets/DejaVu-LICENSE`).
+- Demo GIF and example clip: free videos from Pexels by Ross Harrison, Magda
+  Ehlers, cottonbro studio and Samar Layek (details in
+  [`assets/CREDITS.md`](assets/CREDITS.md)).
+- Font: DejaVu Sans Mono ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
 
 ## Licence
 
 The code is released into the public domain under the Unlicense (see
-`LICENSE`). The bundled example clip and font keep their own licences,
-listed under Credits.
+[`LICENSE`](LICENSE)). The bundled example clip, the demo clips and the font
+keep their own licences, listed under Credits.
