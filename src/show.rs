@@ -106,7 +106,7 @@ impl Show {
         // The screensaver (no messages) plays the bundled example rather than
         // sitting on a black screen; the window keeps its "drop pictures" hint.
         if items.is_empty() && !self.messages {
-            let example = crate::example::ensure_example(&config::cache_dir()).ok();
+            let example = crate::example::ensure_example(&config::cache_dir(), &crate::example::EXAMPLES[0]).ok();
             if self.reported.insert(cfg.folder.clone()) {
                 eprintln!("media folder {} is missing or empty: playing the built-in example", cfg.folder.display());
             }

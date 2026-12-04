@@ -81,7 +81,7 @@ pub fn run(path: PathBuf) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
-    let preparer = match crate::example::ensure_example(&config::cache_dir()) {
+    let preparer = match crate::example::ensure_example(&config::cache_dir(), &crate::example::EXAMPLES[0]) {
         Ok(clip) => Some(Preparer::spawn(clip)),
         Err(e) => {
             eprintln!("could not write the example clip: {e}");

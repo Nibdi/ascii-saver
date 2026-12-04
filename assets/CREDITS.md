@@ -1,12 +1,15 @@
 # Credits
 
-## assets/example.mp4
+## assets/examples
 
-Example clip used by the settings preview.
+Example clips for the settings preview (and the screensaver when the media
+folder is empty). All from Pexels, used under the Pexels licence
+(https://www.pexels.com/license/), trimmed and re-encoded to 1280 px wide
+H.264 without audio for this project.
 
-- Video by Ross Harrison, from Pexels (video id 11396868)
-- Used under the Pexels licence: https://www.pexels.com/license/
-- Re-encoded to 1280 px wide H.264 without audio for this project.
+- flower.mp4: video by Ross Harrison (video id 11396868)
+- jellyfish.mp4: "A Jellyfish Glowing In Dark Water" by Magda Ehlers (video id 2558530), first 8 s
+- ink.mp4: "High-Speed Photography of Pink Ink Diffusion in Water" by cottonbro studio (video id 9669050), 3 s to 11 s
 
 ## assets/DejaVuSansMono.ttf
 
@@ -17,7 +20,7 @@ DejaVu Sans Mono, see assets/DejaVu-LICENSE.
 The README demo, rendered by ASCII Glow from these clips (all from Pexels,
 used under the Pexels licence: https://www.pexels.com/license/):
 
-- Flower: the example clip above, by Ross Harrison (video id 11396868)
+- Flower: assets/examples/flower.mp4, by Ross Harrison (video id 11396868)
 - Jellyfish: "A Jellyfish Glowing In Dark Water" by Magda Ehlers (video id 2558530)
 - Pink ink: "High-Speed Photography of Pink Ink Diffusion in Water" by cottonbro studio (video id 9669050)
 
