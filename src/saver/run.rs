@@ -1,4 +1,5 @@
-//! The screensaver: one overlay layer surface per monitor. Ticked monitors
+//! The screensaver: one overlay layer surface per monitor (on GNOME, which
+//! has no layer shell, one fullscreen window per monitor). Ticked monitors
 //! play the animation, the others are cleared to black once. Any real input
 //! closes it.
 
@@ -9,7 +10,7 @@ use crate::daemon::watch::NORMAL_CLOSE;
 use crate::render::atlas::Atlas;
 use crate::render::Renderer;
 use crate::show::Show;
-use crate::wl::monitor_id;
+use crate::wl::{desktop_mode, monitor_id, Mode};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -22,8 +23,11 @@ use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
+use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowDecorations, WindowHandler};
+use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+use std::num::NonZeroU32;
 use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 use wayland_client::globals::registry_queue_init;
@@ -42,12 +46,35 @@ struct Gpu {
     queue: wgpu::Queue,
 }
 
+/// The shell that places the saver surfaces.
+enum Shell {
+    Layer(LayerShell),
+    /// GNOME: fullscreen xdg_toplevel windows.
+    Xdg(XdgShell),
+}
+
+/// A monitor's saver surface: a layer surface, or a fullscreen window on GNOME.
+/// Dropping either destroys its wl_surface.
+enum Kind {
+    Layer(LayerSurface),
+    Window(Window),
+}
+
+impl Kind {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Kind::Layer(l) => l.wl_surface(),
+            Kind::Window(w) => w.wl_surface(),
+        }
+    }
+}
+
 /// Field order matters: fields drop top to bottom, and the GPU surface in
-/// `target` must be gone before the Wayland surface in `layer` is destroyed.
+/// `target` must be gone before the Wayland surface in `kind` is destroyed.
 struct Screen {
     /// Set once configured.
     target: Option<Target>,
-    layer: LayerSurface,
+    kind: Kind,
     output: wl_output::WlOutput,
     id: String,
     animate: bool,
@@ -70,7 +97,7 @@ struct Saver {
     outputs: OutputState,
     seat: SeatState,
     compositor: CompositorState,
-    layer_shell: LayerShell,
+    shell: Shell,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
     screens: Vec<Screen>,
@@ -123,12 +150,28 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
             return 1;
         }
     };
-    let layer_shell = match LayerShell::bind(&globals, &qh) {
-        Ok(l) => l,
+    let mode = match desktop_mode() {
+        Ok(m) => m,
         Err(e) => {
-            eprintln!("saver: the compositor has no layer shell: {e}");
+            eprintln!("saver: {e}");
             return 1;
         }
+    };
+    let shell = match mode {
+        Mode::LayerShell => match LayerShell::bind(&globals, &qh) {
+            Ok(l) => Shell::Layer(l),
+            Err(e) => {
+                eprintln!("saver: the compositor has no layer shell: {e}");
+                return 1;
+            }
+        },
+        Mode::Gnome => match XdgShell::bind(&globals, &qh) {
+            Ok(x) => Shell::Xdg(x),
+            Err(e) => {
+                eprintln!("saver: the compositor has no xdg shell: {e}");
+                return 1;
+            }
+        },
     };
     let now = Instant::now();
     let mut saver = Saver {
@@ -139,7 +182,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         outputs: OutputState::new(&globals, &qh),
         seat: SeatState::new(&globals, &qh),
         compositor,
-        layer_shell,
+        shell,
         keyboard: None,
         pointer: None,
         screens: Vec::new(),
@@ -209,19 +252,37 @@ impl Saver {
             return;
         }
         let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Overlay, Some("asciiglow"), Some(&output));
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer.set_size(0, 0);
-        layer.wl_surface().set_buffer_scale(info.scale_factor.max(1));
-        layer.commit();
+        let kind = match &self.shell {
+            Shell::Layer(shell) => {
+                let layer = shell.create_layer_surface(qh, surface, Layer::Overlay, Some("asciiglow"), Some(&output));
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                layer.set_size(0, 0);
+                layer.wl_surface().set_buffer_scale(info.scale_factor.max(1));
+                layer.commit();
+                Kind::Layer(layer)
+            }
+            Shell::Xdg(shell) => {
+                let window = shell.create_window(surface, WindowDecorations::None, qh);
+                window.set_title("ASCII Glow");
+                window.set_app_id("asciiglow");
+                window.set_fullscreen(Some(&output));
+                window.wl_surface().set_buffer_scale(info.scale_factor.max(1));
+                window.commit();
+                Kind::Window(window)
+            }
+        };
         eprintln!("saver: {} {id}", if animate { "animated" } else { "black" });
-        self.screens.push(Screen { target: None, layer, output, id, animate });
+        self.screens.push(Screen { target: None, kind, output, id, animate });
     }
 
-    fn configure_screen(&mut self, layer: &LayerSurface, w: u32, h: u32) {
-        let Some(idx) = self.screens.iter().position(|s| &s.layer == layer) else { return };
+    fn screen_index(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
+        self.screens.iter().position(|s| s.kind.wl_surface() == surface)
+    }
+
+    /// (Re)build a screen's GPU target for a configured size in logical pixels.
+    fn configure_screen(&mut self, idx: usize, w: u32, h: u32) {
         let scale = self.outputs.info(&self.screens[idx].output).map(|i| i.scale_factor.max(1)).unwrap_or(1) as u32;
         let (pw, ph) = (w.max(1) * scale, h.max(1) * scale);
         if let Some(t) = self.screens[idx].target.as_mut() {
@@ -261,9 +322,10 @@ impl Saver {
 
     fn make_surface(&self, instance: &wgpu::Instance, idx: usize) -> Option<wgpu::Surface<'static>> {
         let display = NonNull::new(self.conn.backend().display_ptr() as *mut _)?;
-        let wl = NonNull::new(self.screens[idx].layer.wl_surface().id().as_ptr() as *mut _)?;
+        let wl = NonNull::new(self.screens[idx].kind.wl_surface().id().as_ptr() as *mut _)?;
         // Safety: the display and the wl_surface outlive the wgpu surface:
-        // `Screen` declares `target` before `layer`, so it drops first, and
+        // `Screen` declares `target` before `kind` (which owns the wl_surface
+        // for both layer surfaces and windows), so it drops first, and
         // `run` drops `saver` (all screens) before `event_loop`, whose
         // WaylandSource holds the last Connection.
         unsafe {
@@ -385,7 +447,7 @@ impl OutputHandler for Saver {
 
 impl LayerShellHandler for Saver {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.screens.retain(|s| &s.layer != layer);
+        self.screens.retain(|s| !matches!(&s.kind, Kind::Layer(l) if l == layer));
     }
 
     fn configure(
@@ -396,7 +458,32 @@ impl LayerShellHandler for Saver {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        self.configure_screen(layer, configure.new_size.0, configure.new_size.1);
+        let Some(idx) = self.screen_index(layer.wl_surface()) else { return };
+        self.configure_screen(idx, configure.new_size.0, configure.new_size.1);
+    }
+}
+
+/// A fullscreen window's size: the configured one, else the output's logical size, else 1x1.
+pub fn window_size(configured: (Option<NonZeroU32>, Option<NonZeroU32>), logical: Option<(i32, i32)>) -> (u32, u32) {
+    if let (Some(w), Some(h)) = configured {
+        return (w.get(), h.get());
+    }
+    match logical {
+        Some((w, h)) if w > 0 && h > 0 => (w as u32, h as u32),
+        _ => (1, 1),
+    }
+}
+
+impl WindowHandler for Saver {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.close();
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
+        let Some(idx) = self.screen_index(window.wl_surface()) else { return };
+        let logical = self.outputs.info(&self.screens[idx].output).and_then(|i| i.logical_size);
+        let (w, h) = window_size(configure.new_size, logical);
+        self.configure_screen(idx, w, h);
     }
 }
 
@@ -494,3 +581,17 @@ impl ProvidesRegistryState for Saver {
 
 delegate_registry!(Saver);
 delegate_dispatch2!(Saver);
+
+#[cfg(test)]
+mod tests {
+    use super::window_size;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn window_size_prefers_configure_then_output() {
+        let n = |v| NonZeroU32::new(v);
+        assert_eq!(window_size((n(1920), n(1080)), Some((2560, 1440))), (1920, 1080));
+        assert_eq!(window_size((None, None), Some((2560, 1440))), (2560, 1440));
+        assert_eq!(window_size((None, None), None), (1, 1));
+    }
+}

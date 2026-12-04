@@ -1,4 +1,4 @@
-//! The screensaver itself: layer-shell surfaces on every monitor.
+//! The screensaver itself: layer-shell surfaces (fullscreen windows on GNOME) on every monitor.
 
 mod run;
 
