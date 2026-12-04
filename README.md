@@ -163,8 +163,10 @@ it plays, and is cached, which keeps the screensaver light.
 
 **How heavy is it?**
 Measured on Windows 11 (Ryzen 7 9800X3D, RTX 5070 Ti, three monitors with one
-animated): about 0.25% CPU, 7 to 9% GPU, 237 MB RAM and no network use. Memory
-stayed flat over the whole run.
+animated): about 0.25% CPU, 7 to 9% GPU and no network use. Memory: 237 MB
+working set (726 MB committed) and 842 MB of video memory, with full-screen
+surfaces on all three monitors (one of them 4K). All of it stayed flat over the
+whole run.
 
 **What clips look good?**
 A bright subject on a dark background. Busy, bright scenes fill the screen with
