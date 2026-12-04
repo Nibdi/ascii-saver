@@ -111,7 +111,7 @@ it was before install. Settings (`~/.config/asciiglow`) and the video cache
 | desktop | status |
 |---|---|
 | COSMIC | tested, daily use |
-| GNOME 46 (Ubuntu 24.04) and GNOME 51 (Fedora 45) | tested (VM): GNOME mode, two monitors, idle start, held off by video and apps, closes on key press, lock, screen-off kept in step, settings window |
+| GNOME 46 (Ubuntu 24.04) and GNOME 51 (Fedora 45) | tested (VM): GNOME mode, two monitors, idle start, held off by video and apps, closes on key press and mouse movement, lock, screen-off kept in step, settings window |
 | KDE Plasma 6.8 | tested (VM): idle start, saver covers the screen, closes on input, locks on the logind lock request the saver sends |
 | Hyprland 0.57 | tested (VM): idle start, saver covers the screen, closes on input |
 | niri 26.04 | tested (VM): idle start, saver covers the screen, closes on input |
