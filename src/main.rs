@@ -11,6 +11,7 @@ mod debounce;
 mod dismiss;
 mod example;
 mod grid;
+mod icon;
 mod logfile;
 mod media;
 mod monitor;

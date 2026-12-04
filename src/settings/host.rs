@@ -453,6 +453,7 @@ impl Host {
     fn init_gfx(&mut self, el: &ActiveEventLoop) -> Gfx {
         let attrs = Window::default_attributes()
             .with_title("ASCII Glow Settings")
+            .with_window_icon(crate::icon::window_icon())
             .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0))
             // Windows shows a new window white until its first frame:
             // start hidden, draw once, then show (see resumed).
