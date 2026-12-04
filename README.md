@@ -59,7 +59,7 @@ lock screen.
    is. The installer shows the current values first and lists every change at
    the end.
 4. Put pictures and videos in `%USERPROFILE%\Pictures\Screensaver` (created by
-   the installer; until it has files, the built-in example plays).
+   the installer; until it has files, the built-in example clips play).
 
 It installs to `%LOCALAPPDATA%\Programs\asciiglow`, sets ASCII Glow as your
 screensaver and adds "ASCII Glow Settings" to the Start menu. Wait time and
@@ -180,7 +180,7 @@ all here, and the release zip is built by GitHub Actions from this repository.
 
 ## Credits
 
-- Demo GIF and example clip: free videos from Pexels by Ross Harrison, Magda
+- Demo GIF and example clips: free videos from Pexels by Ross Harrison, Magda
   Ehlers and cottonbro studio (details in
   [`assets/CREDITS.md`](assets/CREDITS.md)).
 - Font: DejaVu Sans Mono ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
