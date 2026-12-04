@@ -131,18 +131,6 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
     actions
 }
 
-/// Temporary: every page in a column. Removed once the window uses tabs.
-pub fn settings(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
-    let mut all = UiActions::default();
-    for tab in Tab::ALL {
-        let a = page(ui, tab, c, monitors, platform);
-        all.test |= a.test;
-        all.open_windows_settings |= a.open_windows_settings;
-        all.browse_folder |= a.browse_folder;
-    }
-    all
-}
-
 fn look(ui: &mut Ui, c: &mut Config) {
     ui.label("Characters (thin to dense)");
     ui.text_edit_singleline(&mut c.ramp);

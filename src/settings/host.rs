@@ -2,6 +2,7 @@
 
 use super::model::{classify, Change};
 use super::preparer::Preparer;
+use super::sidebar;
 use super::ui;
 use crate::anim::{Content, Director, Instance};
 use crate::cache::VideoGrids;
@@ -60,6 +61,8 @@ struct Host {
     /// An open folder picker; sends the chosen folder (None = cancelled).
     folder_pick: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
     egui_ctx: egui::Context,
+    /// The page shown in the settings column.
+    tab: ui::Tab,
     gfx: Option<Gfx>,
     preview: Option<Preview>,
     preparer: Option<Preparer>,
@@ -108,6 +111,9 @@ pub fn run(path: PathBuf) {
         }
         Err(e) => eprintln!("settings: could not list monitors: {e}"),
     }
+    let egui_ctx = egui::Context::default();
+    // Once here: the style lives in the context, and nothing else sets it.
+    ui::apply_style(&egui_ctx);
     let mut host = Host {
         path,
         edited: cfg.clone(),
@@ -117,7 +123,8 @@ pub fn run(path: PathBuf) {
         monitors,
         note: None,
         folder_pick: None,
-        egui_ctx: egui::Context::default(),
+        egui_ctx,
+        tab: ui::Tab::default(),
         gfx: None,
         preview: None,
         prep_error: if preparer.is_none() { Some("example clip unavailable".into()) } else { None },
@@ -287,7 +294,7 @@ impl Host {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let save_label = if self.load_error.is_some() { "Overwrite broken config" } else { "Save" };
-                if ui.button(save_label).clicked() {
+                if ui.add(egui::Button::new(save_label).fill(ui::ACCENT)).clicked() {
                     action = Some("save");
                 }
                 if ui.button("Revert").clicked() {
@@ -337,6 +344,7 @@ impl Host {
             }
             ui.label(egui::RichText::new("Press Esc or click to leave fullscreen.").small().weak());
         });
+        egui::Panel::left("tabs").exact_size(220.0).resizable(false).show(root, |ui| sidebar::sidebar(ui, &mut self.tab));
         egui::CentralPanel::default_margins().show(root, |ui| {
             if let Some(e) = &self.load_error {
                 ui.colored_label(
@@ -347,7 +355,8 @@ impl Host {
             }
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
-            let actions = egui::ScrollArea::vertical().show(ui, |ui| ui::settings(ui, &mut self.edited, monitors, platform)).inner;
+            let tab = self.tab;
+            let actions = egui::ScrollArea::vertical().show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform)).inner;
             if actions.browse_folder && self.folder_pick.is_none() {
                 // Own thread: the dialog blocks, and the preview keeps playing.
                 let (tx, rx) = std::sync::mpsc::channel();
