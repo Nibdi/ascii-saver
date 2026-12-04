@@ -42,6 +42,9 @@ def draw(lines, tmp, out):
     fg = os.path.join(tmp, "fg.png")
     run("-size", "512x512", "xc:black", "-font", FONT, "-pointsize", "42", "-interline-spacing", "-6",
         "-fill", COLOR, "-gravity", "center", "-annotate", "+0+0", text, fg)
+    # Centre what was actually drawn: text layout leaves uneven space above
+    # and below the characters.
+    run(fg, "-trim", "+repage", "-background", "black", "-gravity", "center", "-extent", "512x512", fg)
     run(fg, "(", "+clone", "-blur", "0x11", "-evaluate", "multiply", "1.1", ")",
         "-compose", "screen", "-composite",
         "(", "+clone", "-alpha", "off", "-fill", "black", "-colorize", "100",
