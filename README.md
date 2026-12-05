@@ -80,12 +80,52 @@ log (`%LOCALAPPDATA%\asciiglow`) are kept.
 
 Needs a Wayland desktop: GNOME, or one whose compositor has layer shell
 (`zwlr_layer_shell_v1`) and idle notify (`ext_idle_notifier_v1`), which covers
-COSMIC, KDE Plasma and the wlroots desktops. Plus the Rust toolchain
-([rustup](https://rustup.rs)) and ffmpeg. On Fedora, ffmpeg cannot play H.264
+COSMIC, KDE Plasma and the wlroots desktops. ffmpeg is needed for videos (the
+packages below pull it in). On Fedora, ffmpeg cannot play H.264
 videos (most phone and web MP4s) until you install `openh264`
 (`sudo dnf install openh264`); the built-in examples play either way. systemd's `busctl`
 (installed on most systemd distributions) lets games and some video players hold
 the screensaver off; without it only Wayland idle inhibitors do.
+
+### Install from a package
+
+Download the package for your distribution from
+[Releases](https://github.com/Nibdi/asciiglow/releases/latest) and install it:
+
+- **Ubuntu 22.04+, Debian 12+, Pop!_OS, Mint** (`.deb`):
+  `sudo apt install ./asciiglow_0.4.0-1_amd64.deb`
+- **Fedora 41+** (`.rpm`):
+  `sudo dnf install ./asciiglow-0.4.0-1.x86_64.rpm`
+- **openSUSE Tumbleweed** (`.rpm`, should work, untested):
+  `sudo zypper install ./asciiglow-0.4.0-1.x86_64.rpm`
+
+ffmpeg comes along as a dependency (on Fedora it is `ffmpeg-free`, so the
+openh264 note above still applies). If you installed with `install.sh` before,
+run its `uninstall.sh` first so the package version is used.
+
+Then log out and back in (or run `asciiglow --daemon &`) to start the idle
+watcher. On COSMIC and GNOME, the first time the watcher runs it sets the
+desktop's screen-off time to match "Blank after" (so screen-off does not cut
+the screensaver short). It does this once, leaves "never" alone, and shows a
+desktop notification saying so; the settings window shows a note too. On
+Hyprland, niri and Sway you still add `asciiglow --daemon` to your compositor
+config (see the notes under [Supported desktops](#supported-desktops)).
+
+Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
+
+**Updating:** download the new package and install it the same way. The running
+watcher switches to the new version at your next login. "Check for updates" in
+the settings links to the release page.
+
+**Remove:** `sudo apt remove asciiglow` or `sudo dnf remove asciiglow`. Removal
+stops the watcher and puts the old screen-off time back where it can. If it
+cannot, run `asciiglow --restore-screen-off` before removing, or set the time in
+your desktop's settings. Settings (`~/.config/asciiglow`) and the video cache
+(`~/.cache/asciiglow`) are kept.
+
+### Build from source
+
+Needs the Rust toolchain ([rustup](https://rustup.rs)) and ffmpeg.
 
 ```sh
 git clone https://github.com/Nibdi/asciiglow.git
@@ -99,8 +139,6 @@ it to `~/.local/bin/asciiglow`, adds "ASCII Glow Settings" to the app menu,
 starts the idle watcher and adds it to autostart. On COSMIC and GNOME it also moves the
 screen-off time to start delay plus run time (for example 5 + 30 = 35 min) so
 screen-off does not cut the screensaver short, and says so while installing.
-
-Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 
 **Uninstall:** `./uninstall.sh` stops it, removes the program, icon, menu
 entry and autostart entry, and on COSMIC and GNOME puts the screen-off time back to what
@@ -149,7 +187,8 @@ Notes for desktops other than COSMIC and GNOME:
   any) to at least start delay plus run time (35 min with the defaults), or it
   cuts the screensaver short.
 - **Start at login:** Sway, Hyprland and niri do not run autostart entries.
-  Add the watcher to your config instead:
+  Add the watcher to your config instead (with the package, drop the
+  `~/.local/bin/` part: it is on your PATH):
   - Sway: `exec ~/.local/bin/asciiglow --daemon`
   - Hyprland: `exec-once = ~/.local/bin/asciiglow --daemon`
   - niri: `spawn-at-startup "sh" "-c" "~/.local/bin/asciiglow --daemon"`
