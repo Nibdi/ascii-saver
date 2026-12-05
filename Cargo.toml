@@ -1,6 +1,8 @@
 [package]
 name = "asciiglow"
-version = "0.3.0"
+version = "0.4.0"
+description = "ASCII art screensaver for Wayland desktops"
+repository = "https://github.com/Nibdi/asciiglow"
 license = "MIT"
 edition = "2024"
 
@@ -37,3 +39,42 @@ tempfile = "3.27.0"
 
 [build-dependencies]
 embed-resource = "3"
+
+[package.metadata.deb]
+maintainer = "Nibdi <92185418+Nibdi@users.noreply.github.com>"
+copyright = "2026, Nibdi"
+license-file = ["LICENSE", "0"]
+extended-description = "Plays an ASCII art screensaver when the computer is idle, with a settings window that previews changes live. Needs a Wayland desktop with layer shell support (COSMIC, Sway, Hyprland, KDE) or GNOME."
+section = "x11"
+priority = "optional"
+depends = "$auto, ffmpeg"
+recommends = "libvulkan1 | libegl1, mesa-vulkan-drivers"
+maintainer-scripts = "packaging/linux/"
+assets = [
+    ["target/release/asciiglow", "usr/bin/asciiglow", "755"],
+    ["target/pkg/asciiglow-settings.desktop", "usr/share/applications/asciiglow-settings.desktop", "644"],
+    ["target/pkg/asciiglow-daemon.desktop", "etc/xdg/autostart/asciiglow-daemon.desktop", "644"],
+    ["assets/icon/asciiglow-256.png", "usr/share/icons/hicolor/256x256/apps/asciiglow.png", "644"],
+    ["README.md", "usr/share/doc/asciiglow/README.md", "644"],
+    ["LICENSE", "usr/share/doc/asciiglow/LICENSE", "644"],
+    ["assets/CREDITS.md", "usr/share/doc/asciiglow/CREDITS.md", "644"],
+    ["packaging/linux/remove-hook.sh", "usr/lib/asciiglow/remove-hook.sh", "755"],
+]
+
+[package.metadata.generate-rpm]
+summary = "ASCII art screensaver for Wayland desktops"
+post_install_script = "packaging/linux/postinst"
+pre_uninstall_script = "packaging/linux/prerm"
+assets = [
+    { source = "target/pkg/asciiglow", dest = "/usr/bin/asciiglow", mode = "755" },
+    { source = "target/pkg/asciiglow-settings.desktop", dest = "/usr/share/applications/asciiglow-settings.desktop", mode = "644" },
+    { source = "target/pkg/asciiglow-daemon.desktop", dest = "/etc/xdg/autostart/asciiglow-daemon.desktop", mode = "644" },
+    { source = "assets/icon/asciiglow-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/asciiglow.png", mode = "644" },
+    { source = "README.md", dest = "/usr/share/doc/asciiglow/README.md", mode = "644", doc = true },
+    { source = "LICENSE", dest = "/usr/share/doc/asciiglow/LICENSE", mode = "644", doc = true },
+    { source = "assets/CREDITS.md", dest = "/usr/share/doc/asciiglow/CREDITS.md", mode = "644", doc = true },
+    { source = "packaging/linux/remove-hook.sh", dest = "/usr/lib/asciiglow/remove-hook.sh", mode = "755" },
+]
+
+[package.metadata.generate-rpm.requires]
+"/usr/bin/ffmpeg" = "*"

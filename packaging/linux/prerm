@@ -1,0 +1,11 @@
+#!/bin/sh
+# Shared by deb (prerm) and rpm (pre_uninstall_script). Only a real removal
+# runs the hook: deb passes "remove", rpm passes 0 on erase. Upgrades
+# ("upgrade", "deconfigure", "failed-upgrade", rpm 1 or more) do nothing.
+# Best effort: always exits 0.
+case "${1:-}" in
+    remove|0)
+        [ -x /usr/lib/asciiglow/remove-hook.sh ] && /usr/lib/asciiglow/remove-hook.sh remove
+        ;;
+esac
+exit 0
