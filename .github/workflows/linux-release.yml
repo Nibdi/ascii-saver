@@ -1,0 +1,60 @@
+name: Linux release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Oldest supported base: the binary's glibc floor is whatever it is built on.
+    container: ubuntu:22.04
+    steps:
+      - name: Install build dependencies
+        # git first, so actions/checkout makes a real clone.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev \
+            dpkg-dev rpm binutils zstd cpio file
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag=${GITHUB_REF_NAME#v}
+          if [ "$tag" != "$ver" ]; then
+            echo "Tag v$tag does not match Cargo.toml version $ver"
+            exit 1
+          fi
+      - name: Install packaging tools
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+      - name: Build packages
+        run: packaging/build-packages.sh
+      - name: Check packages
+        run: packaging/check-packages.sh target/debian/*.deb target/generate-rpm/*.rpm
+      - name: Upload packages
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: asciiglow-linux
+          path: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
