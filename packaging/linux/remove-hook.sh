@@ -38,7 +38,8 @@ root=${HOOK_TEST_ROOT:-}
 
 printf '%s\n' "$users" | while IFS=: read -r name _ uid _ _ home _; do
     case "$uid" in ''|*[!0-9]*) continue ;; esac
-    [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || continue
+    # Any account with a saved original counts (live sessions use uid 999).
+    [ "$uid" -ne 65534 ] || continue
     [ -n "$home" ] || continue
     data="$root$home/.local/share/asciiglow"
     [ -f "$data/screen_off_time.orig" ] || [ -f "$data/gnome-idle-delay.orig" ] || continue
