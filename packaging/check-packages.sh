@@ -112,6 +112,8 @@ fi
 
 grep -qx 'Exec=asciiglow --daemon' "$work/deb/etc/xdg/autostart/asciiglow-daemon.desktop" \
     && ok "daemon Exec line" || fail "daemon desktop file lacks Exec=asciiglow --daemon"
+grep -qx 'TryExec=asciiglow' "$work/deb/etc/xdg/autostart/asciiglow-daemon.desktop" \
+    && ok "daemon TryExec line" || fail "daemon desktop file lacks TryExec=asciiglow (a removed package would leave a dead autostart entry)"
 grep -qx 'Exec=asciiglow --settings' "$work/deb/usr/share/applications/asciiglow-settings.desktop" \
     && ok "settings Exec line" || fail "settings desktop file lacks Exec=asciiglow --settings"
 

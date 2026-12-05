@@ -2,6 +2,7 @@
 Type=Application
 Name=ASCII Glow
 Comment=Starts the ASCII screensaver when the computer is idle
+TryExec=@BIN@
 Exec=@BIN@ --daemon
 Icon=asciiglow
 Terminal=false
