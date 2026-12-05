@@ -128,6 +128,10 @@ fn linux_flags() -> bool {
         std::process::exit(daemon::run());
     }
     if std::env::args().any(|a| a == "--saver") {
+        // The daemon starts the saver via /proc/self/exe, which names the
+        // process "exe"; name it back so process lists show asciiglow.
+        #[cfg(target_os = "linux")]
+        let _ = std::fs::write("/proc/self/comm", "asciiglow");
         let cfg = config::load_or_create(&config::default_config_path());
         let from_daemon = std::env::args().any(|a| a == "--from-daemon");
         std::process::exit(saver::run(cfg, from_daemon));
