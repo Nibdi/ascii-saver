@@ -325,7 +325,12 @@ fn run_gnome(mut cfg: Config, mut reload: Reload) -> i32 {
 }
 
 fn spawn_saver() -> std::io::Result<Child> {
-    Command::new(saver_exe()?).args(["--saver", "--from-daemon"]).spawn()
+    let mut cmd = Command::new(saver_exe()?);
+    // argv[0] "asciiglow", so install.sh and uninstall.sh still find
+    // "asciiglow --saver" in its command line to stop it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut cmd, "asciiglow");
+    cmd.args(["--saver", "--from-daemon"]).spawn()
 }
 
 /// The program to start as the saver. A package upgrade replaces the file this
