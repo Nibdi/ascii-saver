@@ -13,7 +13,7 @@ VP9 (WebM) without audio for this project, a format every Linux ffmpeg plays.
 
 ## assets/DejaVuSansMono.ttf
 
-DejaVu Sans Mono, see assets/DejaVu-LICENSE.
+DejaVu Sans Mono, see DejaVu-LICENSE next to this file (in the repository: assets/DejaVu-LICENSE).
 
 ## assets/readme/demo.gif
 

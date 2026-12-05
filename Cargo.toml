@@ -58,6 +58,7 @@ assets = [
     ["README.md", "usr/share/doc/asciiglow/README.md", "644"],
     ["LICENSE", "usr/share/doc/asciiglow/LICENSE", "644"],
     ["assets/CREDITS.md", "usr/share/doc/asciiglow/CREDITS.md", "644"],
+    ["assets/DejaVu-LICENSE", "usr/share/doc/asciiglow/DejaVu-LICENSE", "644"],
     ["packaging/linux/remove-hook.sh", "usr/lib/asciiglow/remove-hook.sh", "755"],
 ]
 
@@ -73,6 +74,7 @@ assets = [
     { source = "README.md", dest = "/usr/share/doc/asciiglow/README.md", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/doc/asciiglow/LICENSE", mode = "644", doc = true },
     { source = "assets/CREDITS.md", dest = "/usr/share/doc/asciiglow/CREDITS.md", mode = "644", doc = true },
+    { source = "assets/DejaVu-LICENSE", dest = "/usr/share/doc/asciiglow/DejaVu-LICENSE", mode = "644", doc = true },
     { source = "packaging/linux/remove-hook.sh", dest = "/usr/lib/asciiglow/remove-hook.sh", mode = "755" },
 ]
 

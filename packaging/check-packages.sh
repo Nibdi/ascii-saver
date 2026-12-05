@@ -24,6 +24,7 @@ LAYOUT="/usr/bin/asciiglow
 /usr/share/doc/asciiglow/README.md
 /usr/share/doc/asciiglow/LICENSE
 /usr/share/doc/asciiglow/CREDITS.md
+/usr/share/doc/asciiglow/DejaVu-LICENSE
 /usr/lib/asciiglow/remove-hook.sh"
 
 has_all() { # label, listing (one path per line)
@@ -155,6 +156,14 @@ printf '%s\n' "$out" | grep -q 'bob' && fail "hook did not skip bob (has ~/.loca
 printf '%s\n' "$out" | grep -q 'carol' && fail "hook handled carol (no .orig)" || ok "hook skips carol"
 printf '%s\n' "$out" | grep -qxF 'If your screen-off time was not put back, run: asciiglow --restore-screen-off' \
     && ok "hook prints fallback line" || fail "hook lacks the fallback line"
+
+# postinst must return 0 under sh -e even when its helper tools fail
+stub="$work/stub"; mkdir -p "$stub"
+for t in update-desktop-database gtk-update-icon-cache; do
+    printf '#!/bin/sh\nexit 1\n' > "$stub/$t"; chmod +x "$stub/$t"
+done
+PATH="$stub:$PATH" sh -e packaging/linux/postinst configure >/dev/null 2>&1 \
+    && ok "postinst returns 0 when update-desktop-database fails" || fail "postinst fails when helper tools fail"
 
 # post-install lines
 out=$(sh packaging/linux/postinst configure 2>&1); rc=$?

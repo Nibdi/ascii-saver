@@ -3,6 +3,6 @@
 # always exits 0.
 echo "ASCII Glow is installed. Log out and back in to start it (or run: asciiglow --daemon &)."
 echo "If you installed ASCII Glow with install.sh before, run its uninstall.sh first so the package version is used."
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null
-command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications 2>/dev/null || :
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || :
 exit 0
