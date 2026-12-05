@@ -358,6 +358,51 @@ pub fn uninstall() -> io::Result<(Backend, Outcome)> {
     Ok((Backend::Cosmic, restore(&cosmic_file(), &orig_file())?))
 }
 
+/// Set once the first-run take-over has been done (by `--install-screen-off` or
+/// the watcher). Uninstall leaves it, so a user who restored is not taken over again.
+pub fn setup_marker() -> PathBuf {
+    home().join(".local/share/asciiglow/screen-off-setup-done")
+}
+
+pub fn write_marker(marker: &Path) -> io::Result<()> {
+    if let Some(dir) = marker.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(marker, "")
+}
+
+/// Run `take` unless `marker` exists. The marker is written only when `take`
+/// succeeded (any outcome), so a failure is retried at the next start.
+pub fn setup_once(
+    marker: &Path,
+    take: impl FnOnce() -> io::Result<(Backend, Outcome)>,
+) -> Option<io::Result<(Backend, Outcome)>> {
+    if marker.exists() {
+        return None;
+    }
+    let r = take();
+    if r.is_ok()
+        && let Err(e) = write_marker(marker)
+    {
+        eprintln!("screen-off: cannot write {}: {e}", marker.display());
+    }
+    Some(r)
+}
+
+/// True when we hold a saved original for COSMIC or GNOME (taken over, not restored).
+#[allow(dead_code)] // used by the settings screen in a later task
+pub fn taken_over() -> bool {
+    orig_file().exists() || gnome_taken_over()
+}
+
+/// The notification shown after the watcher changed screen-off on first run.
+pub fn notify_text(to_ms: u64) -> String {
+    format!(
+        "ASCII Glow set screen-off to {} so it does not cut the screensaver short. Change it in ASCII Glow Settings.",
+        minutes(to_ms)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,5 +668,60 @@ mod tests {
         assert_eq!(parse_secs("900"), Some(900));
         assert_eq!(parse_secs("uint32 900"), Some(900));
         assert_eq!(parse_secs("x"), None);
+    }
+
+    // ---- first-run take-over ----
+
+    #[test]
+    fn setup_once_runs_once_and_writes_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("share/asciiglow/screen-off-setup-done");
+        let r = setup_once(&m, || Ok((Backend::Cosmic, Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 })));
+        assert!(matches!(r, Some(Ok((_, Outcome::Changed { .. })))));
+        assert!(m.exists());
+        let mut called = false;
+        assert!(setup_once(&m, || {
+            called = true;
+            Ok((Backend::Cosmic, Outcome::Unchanged(String::new())))
+        })
+        .is_none());
+        assert!(!called);
+    }
+
+    #[test]
+    fn setup_once_marks_unchanged_outcomes() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("done");
+        let r = setup_once(&m, || Ok((Backend::Cosmic, Outcome::Unchanged(not_cosmic_note(2_100_000)))));
+        assert!(matches!(r, Some(Ok((_, Outcome::Unchanged(_))))));
+        assert!(m.exists());
+    }
+
+    #[test]
+    fn setup_once_error_leaves_no_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("done");
+        let r = setup_once(&m, || Err(io::Error::other("gsettings failed")));
+        assert!(matches!(r, Some(Err(_))));
+        assert!(!m.exists());
+    }
+
+    #[test]
+    fn restore_keeps_marker() {
+        let (d, f, o) = setup("300000\n");
+        let m = d.path().join("done");
+        write_marker(&m).unwrap();
+        take_over(&f, &o, 2_100_000).unwrap();
+        restore(&f, &o).unwrap();
+        assert!(m.exists());
+        assert!(setup_once(&m, || unreachable!()).is_none());
+    }
+
+    #[test]
+    fn notify_text_exact() {
+        assert_eq!(
+            notify_text(2_100_000),
+            "ASCII Glow set screen-off to 35 min so it does not cut the screensaver short. Change it in ASCII Glow Settings."
+        );
     }
 }

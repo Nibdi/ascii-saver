@@ -15,6 +15,8 @@ mod icon;
 mod logfile;
 mod media;
 mod monitor;
+#[cfg(target_os = "linux")]
+mod notify;
 mod platform;
 mod render;
 #[cfg(target_os = "linux")]
@@ -85,7 +87,13 @@ fn linux_flags() -> bool {
     }
     if std::env::args().any(|a| a == "--install-screen-off") {
         let cfg = config::load_or_create(&config::default_config_path());
-        match screen_off::install(cfg.screen_off_ms()) {
+        let installed = screen_off::install(cfg.screen_off_ms());
+        if installed.is_ok()
+            && let Err(e) = screen_off::write_marker(&screen_off::setup_marker())
+        {
+            eprintln!("note: could not record the screen-off setup: {e}");
+        }
+        match installed {
             Ok((b, o @ screen_off::Outcome::Changed { .. })) => {
                 println!(
                     "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",

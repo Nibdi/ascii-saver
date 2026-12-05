@@ -44,12 +44,36 @@ pub fn run() -> i32 {
     let reload = Reload { mtime: mtime(&cfg_path), path: cfg_path, last: Instant::now() };
 
     match crate::wl::desktop_mode() {
-        Ok(Mode::LayerShell) => run_layer_shell(cfg, reload),
-        Ok(Mode::Gnome) => run_gnome(cfg, reload),
+        Ok(Mode::LayerShell) => {
+            first_run_screen_off(&cfg);
+            run_layer_shell(cfg, reload)
+        }
+        Ok(Mode::Gnome) => {
+            first_run_screen_off(&cfg);
+            run_gnome(cfg, reload)
+        }
         Err(e) => {
             eprintln!("daemon: this desktop is not supported: {e}");
             1
         }
+    }
+}
+
+/// Once per user: take over the desktop's screen-off time and tell them. A
+/// package cannot do this at install time, so the watcher does it on first run.
+fn first_run_screen_off(cfg: &Config) {
+    use crate::screen_off::{self as so, Outcome};
+    match so::setup_once(&so::setup_marker(), || so::install(cfg.screen_off_ms())) {
+        None => {}
+        Some(Ok((b, o))) => {
+            eprintln!("daemon: {}", so::describe_for(b, &o));
+            if let Outcome::Changed { to_ms, .. } = o
+                && let Err(e) = crate::notify::send("ASCII Glow", &so::notify_text(to_ms))
+            {
+                eprintln!("daemon: could not show the screen-off notice: {e}");
+            }
+        }
+        Some(Err(e)) => eprintln!("daemon: screen-off setup failed, will retry at next start: {e}"),
     }
 }
 
