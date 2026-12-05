@@ -67,14 +67,49 @@ fn first_run_screen_off(cfg: &Config) {
         None => {}
         Some(Ok((b, o))) => {
             eprintln!("daemon: {}", so::describe_for(b, &o));
-            if let Outcome::Changed { to_ms, .. } = o
-                && let Err(e) = crate::notify::send("ASCII Glow", &so::notify_text(to_ms))
-            {
-                eprintln!("daemon: could not show the screen-off notice: {e}");
+            if let Outcome::Changed { to_ms, .. } = o {
+                // At login the notification service may not be up yet, so try for
+                // a while in the background; the watcher must not wait for it.
+                let text = so::notify_text(to_ms);
+                std::thread::spawn(move || {
+                    let sent = send_with_retry(
+                        || crate::notify::send("ASCII Glow", &text),
+                        NOTIFY_TRIES,
+                        NOTIFY_GAP,
+                        std::thread::sleep,
+                    );
+                    if let Err(e) = sent {
+                        eprintln!("daemon: could not show the screen-off notice: {e}");
+                    }
+                });
             }
         }
         Some(Err(e)) => eprintln!("daemon: screen-off setup failed, will retry at next start: {e}"),
     }
+}
+
+const NOTIFY_TRIES: u32 = 5;
+const NOTIFY_GAP: Duration = Duration::from_secs(3);
+
+/// Call `send` up to `tries` times, sleeping `gap` between attempts. Returns
+/// the last error if every attempt failed.
+fn send_with_retry(
+    mut send: impl FnMut() -> Result<(), String>,
+    tries: u32,
+    gap: Duration,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), String> {
+    let mut last = Err("no attempt made".to_string());
+    for i in 0..tries {
+        if i > 0 {
+            sleep(gap);
+        }
+        last = send();
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 /// Re-reads the config file when it changes, checked every `RELOAD_EVERY`.
@@ -290,7 +325,22 @@ fn run_gnome(mut cfg: Config, mut reload: Reload) -> i32 {
 }
 
 fn spawn_saver() -> std::io::Result<Child> {
-    Command::new(std::env::current_exe()?).args(["--saver", "--from-daemon"]).spawn()
+    Command::new(saver_exe()?).args(["--saver", "--from-daemon"]).spawn()
+}
+
+/// The program to start as the saver. A package upgrade replaces the file this
+/// watcher runs from, so `current_exe()` would read "/usr/bin/asciiglow (deleted)"
+/// and the spawn would fail until the next login. "/proc/self/exe" still runs
+/// the old binary, which also keeps watcher and saver at the same version.
+fn saver_exe() -> std::io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from("/proc/self/exe"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::current_exe()
+    }
 }
 
 fn mtime(p: &std::path::Path) -> Option<SystemTime> {
@@ -350,5 +400,52 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
             ext_idle_notification_v1::Event::Resumed => state.events.push(Event::Active),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn retry_stops_at_first_success() {
+        let calls = Cell::new(0);
+        let sleeps = RefCell::new(vec![]);
+        let r = send_with_retry(
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() < 3 { Err("down".into()) } else { Ok(()) }
+            },
+            5,
+            Duration::from_secs(3),
+            |d| sleeps.borrow_mut().push(d),
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls.get(), 3);
+        assert_eq!(*sleeps.borrow(), vec![Duration::from_secs(3); 2]);
+    }
+
+    #[test]
+    fn retry_gives_up_after_all_tries_with_last_error() {
+        let calls = Cell::new(0);
+        let r = send_with_retry(
+            || {
+                calls.set(calls.get() + 1);
+                Err(format!("fail {}", calls.get()))
+            },
+            5,
+            Duration::ZERO,
+            |_| {},
+        );
+        assert_eq!(r, Err("fail 5".to_string()));
+        assert_eq!(calls.get(), 5);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn saver_exe_survives_binary_replacement() {
+        assert_eq!(saver_exe().unwrap(), PathBuf::from("/proc/self/exe"));
+        assert!(std::fs::metadata(saver_exe().unwrap()).is_ok());
     }
 }

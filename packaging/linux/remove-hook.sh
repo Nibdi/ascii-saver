@@ -6,7 +6,9 @@
 # Test overrides: HOOK_TEST_PASSWD (a passwd-format file used instead of
 # getent) and HOOK_TEST_ROOT (prefix for home directories). With
 # HOOK_TEST_ROOT set nothing is killed or run, and "would restore: USER"
-# is printed instead.
+# is printed instead; the setup marker (under the fake root) is still deleted
+# so the test can check it. A marker means "ASCII Glow already took over
+# screen-off once"; removing the program forgets it ("would forget setup: USER").
 
 [ "${1:-}" = "remove" ] || exit 0
 
@@ -38,20 +40,25 @@ root=${HOOK_TEST_ROOT:-}
 
 printf '%s\n' "$users" | while IFS=: read -r name _ uid _ _ home _; do
     case "$uid" in ''|*[!0-9]*) continue ;; esac
-    # Any account with a saved original counts (live sessions use uid 999).
+    # Any account with a saved original or a setup marker counts.
     [ "$uid" -ne 65534 ] || continue
     [ -n "$home" ] || continue
     data="$root$home/.local/share/asciiglow"
-    [ -f "$data/screen_off_time.orig" ] || [ -f "$data/gnome-idle-delay.orig" ] || continue
+    marker="$data/screen-off-setup-done"
+    saved=
+    { [ -f "$data/screen_off_time.orig" ] || [ -f "$data/gnome-idle-delay.orig" ]; } && saved=1
+    [ -n "$saved" ] || [ -e "$marker" ] || continue
     [ -e "$root$home/.local/bin/asciiglow" ] && continue
     if [ -n "${HOOK_TEST_ROOT:-}" ]; then
-        echo "would restore: $name"
-        continue
+        [ -z "$saved" ] || echo "would restore: $name"
+        [ ! -e "$marker" ] || echo "would forget setup: $name"
+    elif [ -n "$saved" ] && command -v runuser >/dev/null 2>&1; then
+        runuser -u "$name" -- env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$uid" \
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
+            "$BIN" --restore-screen-off >/dev/null 2>&1 || true
     fi
-    command -v runuser >/dev/null 2>&1 || continue
-    runuser -u "$name" -- env "HOME=$home" "XDG_RUNTIME_DIR=/run/user/$uid" \
-        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
-        "$BIN" --restore-screen-off >/dev/null 2>&1 || true
+    # The program is going away, so a later install may take over screen-off again.
+    rm -f "$marker"
 done
 
 exit 0

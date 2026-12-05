@@ -132,15 +132,21 @@ hook=packaging/linux/remove-hook.sh
 root="$work/fake"
 mkdir -p "$root/home/alice/.local/share/asciiglow" \
     "$root/home/bob/.local/share/asciiglow" "$root/home/bob/.local/bin" \
-    "$root/home/carol/.local/share/asciiglow"
+    "$root/home/carol/.local/share/asciiglow" \
+    "$root/home/dave/.local/share/asciiglow"
+marker=.local/share/asciiglow/screen-off-setup-done
 touch "$root/home/alice/.local/share/asciiglow/screen_off_time.orig" \
+    "$root/home/alice/$marker" \
     "$root/home/bob/.local/share/asciiglow/gnome-idle-delay.orig" \
-    "$root/home/bob/.local/bin/asciiglow"
+    "$root/home/bob/$marker" \
+    "$root/home/bob/.local/bin/asciiglow" \
+    "$root/home/dave/$marker"
 cat > "$work/passwd" <<PASSWD
 root:x:0:0:root:/root:/bin/bash
 alice:x:1000:1000::/home/alice:/bin/bash
 bob:x:1001:1001::/home/bob:/bin/bash
 carol:x:1002:1002::/home/carol:/bin/bash
+dave:x:1003:1003::/home/dave:/bin/bash
 nobody:x:65534:65534::/home/nobody:/usr/sbin/nologin
 PASSWD
 before=$(find "$root" | sort | xargs -d '\n' stat -c '%n %s %Y')
@@ -150,10 +156,19 @@ after=$(find "$root" | sort | xargs -d '\n' stat -c '%n %s %Y')
 [ "$rc" -eq 0 ] && ok "hook upgrade exits 0" || fail "hook upgrade exited $rc"
 [ "$before" = "$after" ] && ok "hook upgrade touches nothing" || fail "hook upgrade changed files"
 printf '%s\n' "$out" | grep -qi 'restore' && fail "hook upgrade did restore work: $out" || ok "hook upgrade restores nothing"
+printf '%s\n' "$out" | grep -qi 'forget' && fail "hook upgrade forgot setup: $out" || ok "hook upgrade forgets no setup"
+[ -e "$root/home/alice/$marker" ] && [ -e "$root/home/bob/$marker" ] && [ -e "$root/home/dave/$marker" ] \
+    && ok "hook upgrade keeps the setup markers" || fail "hook upgrade removed a setup marker"
 
 out=$(HOOK_TEST_PASSWD="$work/passwd" HOOK_TEST_ROOT="$root" sh "$hook" remove 2>&1); rc=$?
 [ "$rc" -eq 0 ] && ok "hook remove exits 0" || fail "hook remove exited $rc"
 printf '%s\n' "$out" | grep -qx 'would restore: alice' && ok "hook restores alice" || fail "hook did not restore alice: $out"
+printf '%s\n' "$out" | grep -qx 'would forget setup: alice' && ok "hook forgets alice's setup" || fail "hook did not forget alice's setup: $out"
+printf '%s\n' "$out" | grep -qx 'would forget setup: dave' && ok "hook forgets dave's setup (marker only)" || fail "hook did not forget dave's setup: $out"
+printf '%s\n' "$out" | grep -qx 'would restore: dave' && fail "hook restored dave (no .orig)" || ok "hook does not restore dave"
+[ ! -e "$root/home/alice/$marker" ] && [ ! -e "$root/home/dave/$marker" ] \
+    && ok "hook remove deleted the setup markers" || fail "hook remove left a setup marker"
+[ -e "$root/home/bob/$marker" ] && ok "hook remove keeps bob's marker" || fail "hook remove deleted bob's marker (has ~/.local/bin/asciiglow)"
 printf '%s\n' "$out" | grep -q 'bob' && fail "hook did not skip bob (has ~/.local/bin/asciiglow)" || ok "hook skips bob"
 printf '%s\n' "$out" | grep -q 'carol' && fail "hook handled carol (no .orig)" || ok "hook skips carol"
 printf '%s\n' "$out" | grep -qxF 'If your screen-off time was not put back, run: asciiglow --restore-screen-off' \

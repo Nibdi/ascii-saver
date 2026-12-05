@@ -31,6 +31,9 @@ if [ -x "$BIN" ]; then
 else
     echo "asciiglow is not installed in $BIN; screen-off left as it is."
 fi
+# The program is going away, so forget the once-only setup too: a later install
+# (or the package) takes over screen-off again on its first run.
+rm -f "$HOME/.local/share/asciiglow/screen-off-setup-done"
 
 rm -f "$BIN" "$ICON" "$APPS/asciiglow-settings.desktop" "$AUTOSTART/asciiglow-daemon.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
