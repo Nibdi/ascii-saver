@@ -390,7 +390,6 @@ pub fn setup_once(
 }
 
 /// True when we hold a saved original for COSMIC or GNOME (taken over, not restored).
-#[allow(dead_code)] // used by the settings screen in a later task
 pub fn taken_over() -> bool {
     orig_file().exists() || gnome_taken_over()
 }

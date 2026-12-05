@@ -3,7 +3,7 @@
 use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
 use crate::monitor::Monitor;
-use crate::update::{self, UpdateStatus};
+use crate::update::{self, LinuxInstall, UpdateStatus};
 use egui::{RichText, Slider, TextStyle, Ui};
 use std::path::PathBuf;
 
@@ -232,11 +232,11 @@ fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStat
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos. The oldest are removed when it's full.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
-    update_section(ui, platform, update, open_error, &mut actions);
+    update_section(ui, platform, update, open_error, update::linux_install(&std::env::current_exe().unwrap_or_default()), &mut actions);
     actions
 }
 
-fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, actions: &mut UiActions) {
+fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, install: LinuxInstall, actions: &mut UiActions) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.label(format!("Version {}", update::CURRENT));
@@ -256,16 +256,24 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
                         actions.open_release = Some(release.url.clone());
                     }
                 }
-                Platform::Linux => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(UPDATE_COMMAND).monospace());
-                        actions.copy_update_command = ui.button("Copy").clicked();
-                    });
-                    help(ui, "Run this in your asciiglow folder.");
-                    if ui.button("Release notes").clicked() {
-                        actions.open_release = Some(release.url.clone());
+                Platform::Linux => match install {
+                    LinuxInstall::Package => {
+                        help(ui, "Download the new .deb or .rpm from the release page.");
+                        if ui.button("Open release page").clicked() {
+                            actions.open_release = Some(release.url.clone());
+                        }
                     }
-                }
+                    LinuxInstall::Source => {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(UPDATE_COMMAND).monospace());
+                            actions.copy_update_command = ui.button("Copy").clicked();
+                        });
+                        help(ui, "Run this in your asciiglow folder.");
+                        if ui.button("Release notes").clicked() {
+                            actions.open_release = Some(release.url.clone());
+                        }
+                    }
+                },
             }
             if let Some(e) = open_error {
                 help(ui, &format!("Could not open the browser: {e}"));
@@ -280,6 +288,10 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
         slider(ui, "Start after", "Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
     }
     slider(ui, "Blank after", "After this many minutes the screensaver goes black, so the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
+    #[cfg(target_os = "linux")]
+    if platform == Platform::Linux && crate::screen_off::taken_over() {
+        help(ui, "ASCII Glow keeps your desktop's screen-off time in step with this. Removing ASCII Glow puts your old time back.");
+    }
     match platform {
         Platform::Linux => {
             ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
@@ -534,6 +546,39 @@ mod tests {
         assert!(!has(&windows, "git pull && ./install.sh"));
         assert!(!has(&windows, "Copy"));
         assert!(!has(&windows, "Release notes"));
+    }
+
+    /// Draws only the update section for the given Linux install kind.
+    fn update_texts(install: LinuxInstall) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
+            ..Default::default()
+        };
+        let mut actions = UiActions::default();
+        let status = release();
+        let mut out = ctx.run_ui(input, |ui| {
+            update_section(ui, Platform::Linux, &status, None, install, &mut actions);
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for s in out.shapes {
+            collect(&s.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn package_update_points_to_the_release_page() {
+        let texts = update_texts(LinuxInstall::Package);
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        assert!(has("Download the new .deb or .rpm from the release page."), "{texts:?}");
+        assert!(has("Open release page"), "{texts:?}");
+        assert!(!has("git pull && ./install.sh"), "{texts:?}");
+        assert!(!has("Copy"), "{texts:?}");
+        let source = update_texts(LinuxInstall::Source);
+        assert!(source.iter().any(|t| t == "git pull && ./install.sh"), "{source:?}");
+        assert!(!source.iter().any(|t| t == "Open release page"), "{source:?}");
     }
 
     #[test]

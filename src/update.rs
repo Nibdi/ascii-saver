@@ -1,6 +1,7 @@
 //! Checks GitHub for a newer release of the app. The check runs curl, so no
 //! HTTP client crate is needed; the answer is parsed with serde_json.
 
+use std::path::Path;
 use std::process::Command;
 
 const RELEASE_API: &str = "https://api.github.com/repos/Nibdi/asciiglow/releases/latest";
@@ -117,6 +118,22 @@ pub fn check() -> Result<Release, String> {
     parse_latest(&String::from_utf8_lossy(&output.stdout))
 }
 
+/// How the Linux copy was installed: by a .deb or .rpm, or from source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LinuxInstall {
+    Package,
+    Source,
+}
+
+/// A package installs under /usr; install.sh puts the binary in the user's home.
+pub fn linux_install(exe: &Path) -> LinuxInstall {
+    if exe.starts_with("/usr/") {
+        LinuxInstall::Package
+    } else {
+        LinuxInstall::Source
+    }
+}
+
 /// Opens `url` in the default browser. Spawns only; does not wait for it.
 pub fn open_url(url: &str) -> Result<(), String> {
     let program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
@@ -130,6 +147,12 @@ pub fn open_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_copy_is_detected_by_path() {
+        assert_eq!(linux_install(Path::new("/usr/bin/asciiglow")), LinuxInstall::Package);
+        assert_eq!(linux_install(Path::new("/home/neo/.local/bin/asciiglow")), LinuxInstall::Source);
+    }
 
     #[test]
     fn versions() {
